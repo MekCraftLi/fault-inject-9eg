@@ -12,38 +12,37 @@ module top ();
     wire        pl_clk;
     wire [ 0:0] pl_rst;
 
-    // 2. FIM / DUT 预留互联信号
-    wire [31:0] param1 = 32'd0;
-    wire [31:0] param2 = 32'd0;
-    wire [31:0] dut_result;
+    // 2. DUT 与 Golden 隔离运行信号
+    wire [31:0] param1;
+    wire [31:0] param2;
+    wire [31:0] exec_cycles_cfg;
+    wire [31:0] eff_cycles;
+    wire        algo_run_rst_n;
+    wire        algo_run_clk_en;
 
-    wire [31:0] execution_cyc_length = 32'd0;
-    wire [31:0] inject_cycle = 32'd0;
-    wire        inject_enable = 1'b0;
-    wire        reset_rtl = 1'b0;
+    wire        dut_clk;
+    wire        dut_finish;
+    wire [31:0] dut_raw_result;
 
-    wire        status_injection;
-    wire        status_observation;
-    wire        status_initialization;
-    wire        command_busy;
-    wire [31:0] current_cycle;
-    wire        expired_cycle;
+    wire        golden_clk;
+    wire        golden_finish;
+    wire [31:0] golden_raw_result;
 
-    // 3. FIM 控制与时钟信号
-    wire dut_clk;
-    wire inject_pulse;
-
-    // 4. SEM 状态与原语控制信号
+    // 3. SEM 状态与原语控制信号
     wire status_heartbeat;
+    wire status_injection;
+    wire status_observation;
+    wire status_initialization;
     wire status_correction;
     wire status_classification;
     wire status_diagnostic_scan;
     wire status_detect_only;
     wire status_essential;
     wire status_uncorrectable;
+    wire command_busy;
     wire cap_req;
 
-    // 4.1 Monitor 字节流接口
+    // 3.1 Monitor 字节流接口
     wire [ 7:0] mon_txdata;
     wire        mon_txwrite;
     wire        mon_txfull;
@@ -51,7 +50,7 @@ module top ();
     wire        mon_rxread;
     wire        mon_rxempty;
 
-    // 4.2 fault_inj_fsm <-> sem_cmd_ctrl <-> sem_query_ctrl <-> bram_ctrl 互联信号
+    // 3.2 控制器互联信号
     wire [31:0] bram_sem_addr;
     wire [ 7:0] bram_sem_opcode;
     wire [43:0] bram_sem_command_code;
@@ -67,6 +66,10 @@ module top ();
     wire [31:0] fsm_post_word;
     wire        fsm_pre_bit;
     wire        fsm_post_bit;
+    wire [ 3:0] fsm_fail_count;
+    wire [31:0] fsm_dut_result;
+    wire [31:0] fsm_golden_result;
+    wire        fsm_dut_mismatch;
 
     wire        cmd_req_toggle;
     wire [ 7:0] cmd_opcode;
@@ -82,6 +85,13 @@ module top ();
     wire [31:0] qry_word_data;
     wire        qry_bit_val;
     wire        qry_timeout;
+
+    wire        dut_req_toggle;
+    wire        dut_ack_toggle;
+    wire [31:0] runner_dut_result;
+    wire [31:0] runner_golden_result;
+    wire        runner_mismatch;
+    wire        runner_timeout;
 
     // =========================================================================
     // 模块 1: Block Design 顶层包装
@@ -118,6 +128,10 @@ module top ();
         .o_post_word     (fsm_post_word),
         .o_pre_bit       (fsm_pre_bit),
         .o_post_bit      (fsm_post_bit),
+        .o_fail_count    (fsm_fail_count),
+        .o_dut_result    (fsm_dut_result),
+        .o_golden_result (fsm_golden_result),
+        .o_dut_mismatch  (fsm_dut_mismatch),
 
         .o_cmd_req_toggle(cmd_req_toggle),
         .o_cmd_opcode    (cmd_opcode),
@@ -130,7 +144,14 @@ module top ();
         .i_qry_ack_toggle(qry_ack_toggle),
         .i_qry_word_data (qry_word_data),
         .i_qry_bit_val   (qry_bit_val),
-        .i_qry_timeout   (qry_timeout)
+        .i_qry_timeout   (qry_timeout),
+
+        .o_dut_req_toggle(dut_req_toggle),
+        .i_dut_ack_toggle(dut_ack_toggle),
+        .i_dut_result    (runner_dut_result),
+        .i_golden_result (runner_golden_result),
+        .i_dut_mismatch  (runner_mismatch),
+        .i_dut_timeout   (runner_timeout)
     );
 
     sem_cmd_ctrl sem_cmd_ctrl_inst (
@@ -169,6 +190,27 @@ module top ();
         .o_mon_rxempty(mon_rxempty)
     );
 
+    dut_runner dut_runner_inst (
+        .clk             (pl_clk),
+        .rst             (sys_rst),
+
+        .i_req_toggle    (dut_req_toggle),
+        .i_exec_cycles   (exec_cycles_cfg),
+        .o_ack_toggle    (dut_ack_toggle),
+        .o_dut_result    (runner_dut_result),
+        .o_golden_result (runner_golden_result),
+        .o_mismatch      (runner_mismatch),
+        .o_timeout       (runner_timeout),
+
+        .o_run_rst_n     (algo_run_rst_n),
+        .o_run_clk_en    (algo_run_clk_en),
+        .o_eff_cycles    (eff_cycles),
+        .i_dut_done      (dut_finish),
+        .i_golden_done   (golden_finish),
+        .i_dut_raw_res   (dut_raw_result),
+        .i_golden_raw_res(golden_raw_result)
+    );
+
     // =========================================================================
     // 模块 3: BRAM 寄存器映射控制
     // =========================================================================
@@ -191,51 +233,76 @@ module top ();
         .sem_status_classification(status_classification),
         .sem_init_done            (fsm_sem_init_done),
 
-        // 状态机反馈与回读数据
-        .fsm_status   (fsm_state),
-        .fsm_ack      (fsm_ack_toggle),
-        .fsm_err_code (fsm_err_code),
-        .qry_pre_bit  (fsm_pre_bit),
-        .qry_post_bit (fsm_post_bit),
-        .qry_pre_word (fsm_pre_word),
-        .qry_post_word(fsm_post_word),
-        .ps_req_toggle(ps_req_toggle),
-        .soft_reset   (soft_reset)
+        // DUT/Golden 配置
+        .dut_param1     (param1),
+        .dut_param2     (param2),
+        .dut_exec_cycles(exec_cycles_cfg),
+
+        // 状态机反馈、回读与计算结果
+        .fsm_status    (fsm_state),
+        .fsm_ack       (fsm_ack_toggle),
+        .fsm_err_code  (fsm_err_code),
+        .qry_pre_bit   (fsm_pre_bit),
+        .qry_post_bit  (fsm_post_bit),
+        .qry_fail_count(fsm_fail_count),
+        .qry_pre_word  (fsm_pre_word),
+        .qry_post_word (fsm_post_word),
+        .dut_result    (fsm_dut_result),
+        .golden_result (fsm_golden_result),
+        .dut_mismatch  (fsm_dut_mismatch),
+        .ps_req_toggle (ps_req_toggle),
+        .soft_reset    (soft_reset)
     );
 
     // =========================================================================
-    // 模块 4: 故障注入管理与时钟门控 (FIM)
+    // 模块 4: 被测与黄金算法双通道时钟门控 (FIM) 及实例
     // =========================================================================
-    fim fim_inst (
-        .clk  (pl_clk),
-        .rst_n(!reset_rtl),
-
-        .cycle_to_finish(execution_cyc_length),
-        .cycle_to_inject(inject_cycle),
-        .dut_clk_en     (inject_enable),
-
-        .current_cycle(current_cycle),
-        .initialized  (),
-        .finish       (expired_cycle),
-
-        .inject_pulse(inject_pulse),
-        .dut_clk     (dut_clk)
+    fim fim_dut_inst (
+        .clk            (pl_clk),
+        .rst_n          (algo_run_rst_n),
+        .cycle_to_finish(eff_cycles),
+        .cycle_to_inject(32'hFFFF_FFFF), // 先注错后运行：运行期间不触发脉冲
+        .dut_clk_en     (algo_run_clk_en),
+        .current_cycle  (),
+        .initialized    (),
+        .finish         (dut_finish),
+        .inject_pulse   (),
+        .dut_clk        (dut_clk)
     );
 
-    // =========================================================================
-    // 模块 5: 被测对象 (DUT 加法器)
-    // =========================================================================
     (* DONT_TOUCH = "TRUE" *)
     adder_dut dut_inst (
         .clk   (dut_clk),
-        .rst_n (!reset_rtl),
+        .rst_n (algo_run_rst_n),
         .param1(param1),
         .param2(param2),
-        .result(dut_result)
+        .result(dut_raw_result)
+    );
+
+    fim fim_golden_inst (
+        .clk            (pl_clk),
+        .rst_n          (algo_run_rst_n),
+        .cycle_to_finish(eff_cycles),
+        .cycle_to_inject(32'hFFFF_FFFF),
+        .dut_clk_en     (algo_run_clk_en),
+        .current_cycle  (),
+        .initialized    (),
+        .finish         (golden_finish),
+        .inject_pulse   (),
+        .dut_clk        (golden_clk)
+    );
+
+    (* DONT_TOUCH = "TRUE" *)
+    adder_dut golden_inst (
+        .clk   (golden_clk),
+        .rst_n (algo_run_rst_n),
+        .param1(param1),
+        .param2(param2),
+        .result(golden_raw_result)
     );
 
     // =========================================================================
-    // 模块 6: SEM Ultra+ 硬件控制器与原语集成
+    // 模块 5: SEM Ultra+ 硬件控制器与原语集成
     // =========================================================================
     sem_ultra_0_support sem_support_inst (
         .icap_clk(pl_clk),

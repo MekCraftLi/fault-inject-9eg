@@ -5,10 +5,14 @@
  *        1. 等待 SEM 初始化完成并自动发 0xE0 切入 IDLE；
  *        2. 响应 PS 两相翻转请求 (i_ps_req_toggle != o_pl_ack_toggle):
  *           - 8'h51 ('Q'): 单次配置帧回读，返回目标字/位；
- *           - 8'hC0      : 注前 Q 回读 -> N 注错 -> 注后 Q 回读校验翻转是否生效；
+ *           - 8'hC0      : 注前 Q 读 -> N 注错 -> 注后 Q 校验 (失败自增重试，超过10次报错上报；
+ *                          翻转成功后同步运行 DUT 与 Golden，均完成后上报结果与失败次数)；
+ *           - 8'hC1      : 恢复注错闭环 (同 8'hC0 重试校验翻转，完成后直接上报 PS 不跑 DUT)；
  *           - 8'hA0/8'hE0: 切换 Observation / Idle 模式。
  */
-module fault_inj_fsm (
+module fault_inj_fsm #(
+    parameter [3:0] MAX_FAIL_LIMIT = 4'd10  // 允许最大失败次数 (超过 10 次即第 11 次失败时中止上报)
+) (
     input wire clk,
     input wire rst,
 
@@ -23,11 +27,15 @@ module fault_inj_fsm (
     output reg         o_sem_init_done,
     output reg  [ 3:0] o_sem_fsm_state,
     output reg         o_pl_ack_toggle,
-    output reg  [ 2:0] o_err_code,       // 0=OK, 1=CMD超时, 2=Q回读超时, 3=注错未翻转, 4=非法指令
+    output reg  [ 2:0] o_err_code,       // 0=OK, 1=CMD超时, 2=Q回读超时, 3=翻转失败超10次, 4=非法指令, 5=DUT超时
     output reg  [31:0] o_pre_word,
     output reg  [31:0] o_post_word,
     output reg         o_pre_bit,
     output reg         o_post_bit,
+    output reg  [ 3:0] o_fail_count,     // 翻转失败次数 (0..11)
+    output reg  [31:0] o_dut_result,
+    output reg  [31:0] o_golden_result,
+    output reg         o_dut_mismatch,
 
     // 对接 sem_cmd_ctrl (并行命令接口)
     output reg         o_cmd_req_toggle,
@@ -42,7 +50,15 @@ module fault_inj_fsm (
     input  wire        i_qry_ack_toggle,
     input  wire [31:0] i_qry_word_data,
     input  wire        i_qry_bit_val,
-    input  wire        i_qry_timeout
+    input  wire        i_qry_timeout,
+
+    // 对接 dut_runner (DUT 与 Golden 并行运行控制器)
+    output reg         o_dut_req_toggle,
+    input  wire        i_dut_ack_toggle,
+    input  wire [31:0] i_dut_result,
+    input  wire [31:0] i_golden_result,
+    input  wire        i_dut_mismatch,
+    input  wire        i_dut_timeout
 );
 
     localparam ERR_NONE        = 3'd0;
@@ -50,6 +66,7 @@ module fault_inj_fsm (
     localparam ERR_QRY_TIMEOUT = 3'd2;
     localparam ERR_NO_FLIP     = 3'd3;
     localparam ERR_BAD_OPCODE  = 3'd4;
+    localparam ERR_DUT_TIMEOUT = 3'd5;
 
     localparam S_WAIT_INIT     = 4'd0;
     localparam S_INIT_DONE     = 4'd1;
@@ -60,6 +77,7 @@ module fault_inj_fsm (
     localparam S_POST_READ     = 4'd6;
     localparam S_QRY_ONLY      = 4'd7;
     localparam S_MODE_CMD      = 4'd8;
+    localparam S_RUN_DUT       = 4'd9;
     localparam S_SEM_ERR       = 4'd15;
 
     reg sem_init_d1;
@@ -74,10 +92,12 @@ module fault_inj_fsm (
     wire init_fall_edge = (sem_init_d1 == 1'b1) && (i_sem_init == 1'b0);
     wire sem_cmd_done   = (o_cmd_req_toggle == i_cmd_ack_toggle);
     wire sem_qry_done   = (o_qry_req_toggle == i_qry_ack_toggle);
+    wire dut_run_done   = (o_dut_req_toggle == i_dut_ack_toggle);
     wire ps_has_new_req = (i_ps_req_toggle != o_pl_ack_toggle);
 
     reg [31:0] lfa_latched;
     reg [ 7:0] opcode_latched;
+    reg [ 3:0] fail_cnt;
 
     always @(posedge clk) begin
         if (rst) begin
@@ -89,13 +109,19 @@ module fault_inj_fsm (
             o_post_word      <= 32'd0;
             o_pre_bit        <= 1'b0;
             o_post_bit       <= 1'b0;
+            o_fail_count     <= 4'd0;
+            o_dut_result     <= 32'd0;
+            o_golden_result  <= 32'd0;
+            o_dut_mismatch   <= 1'b0;
             o_cmd_req_toggle <= 1'b0;
             o_cmd_opcode     <= 8'd0;
             o_cmd_lfa        <= 32'd0;
             o_qry_req_toggle <= 1'b0;
             o_qry_lfa        <= 32'd0;
+            o_dut_req_toggle <= 1'b0;
             lfa_latched      <= 32'd0;
             opcode_latched   <= 8'd0;
+            fail_cnt         <= 4'd0;
         end else begin
             case (o_sem_fsm_state)
                 S_WAIT_INIT: begin
@@ -126,9 +152,11 @@ module fault_inj_fsm (
                 end
 
                 S_READY_IDLE: begin
-                    if (ps_has_new_req && sem_cmd_done && sem_qry_done) begin
+                    if (ps_has_new_req && sem_cmd_done && sem_qry_done && dut_run_done) begin
                         lfa_latched    <= i_ps_lfa;
                         opcode_latched <= i_ps_opcode;
+                        fail_cnt       <= 4'd0;
+                        o_fail_count   <= 4'd0;
                         o_err_code     <= ERR_NONE;
 
                         case (i_ps_opcode)
@@ -137,7 +165,7 @@ module fault_inj_fsm (
                                 o_qry_req_toggle <= ~o_qry_req_toggle;
                                 o_sem_fsm_state  <= S_QRY_ONLY;
                             end
-                            8'hC0: begin // 注错闭环: 注前 Q 读 -> N 注错 -> 注后 Q 校验
+                            8'hC0, 8'hC1: begin // 注错/恢复闭环: 注前 Q 读 -> N 注错(失败重试) -> 跑 DUT/Golden(仅0xC0)
                                 o_qry_lfa        <= i_ps_lfa;
                                 o_qry_req_toggle <= ~o_qry_req_toggle;
                                 o_sem_fsm_state  <= S_PRE_READ;
@@ -177,7 +205,7 @@ module fault_inj_fsm (
                             o_pl_ack_toggle <= i_ps_req_toggle;
                             o_sem_fsm_state <= S_READY_IDLE;
                         end else begin
-                            o_cmd_opcode     <= opcode_latched; // 8'hC0
+                            o_cmd_opcode     <= 8'hC0; // 物理注入命令字均为 0xC0
                             o_cmd_lfa        <= lfa_latched;
                             o_cmd_req_toggle <= ~o_cmd_req_toggle;
                             o_sem_fsm_state  <= S_INJECT_CMD;
@@ -189,6 +217,7 @@ module fault_inj_fsm (
                     if (sem_cmd_done) begin
                         if (i_cmd_timeout) begin
                             o_err_code      <= ERR_CMD_TIMEOUT;
+                            o_fail_count    <= fail_cnt;
                             o_pl_ack_toggle <= i_ps_req_toggle;
                             o_sem_fsm_state <= S_READY_IDLE;
                         end else begin
@@ -204,12 +233,48 @@ module fault_inj_fsm (
                         o_post_word <= i_qry_word_data;
                         o_post_bit  <= i_qry_bit_val;
                         if (i_qry_timeout) begin
-                            o_err_code <= ERR_QRY_TIMEOUT;
-                        end else if (i_qry_bit_val == o_pre_bit) begin
-                            o_err_code <= ERR_NO_FLIP; // 目标比特未发生翻转
+                            o_err_code      <= ERR_QRY_TIMEOUT;
+                            o_fail_count    <= fail_cnt;
+                            o_pl_ack_toggle <= i_ps_req_toggle;
+                            o_sem_fsm_state <= S_READY_IDLE;
+                        end else if (i_qry_bit_val != o_pre_bit) begin
+                            // 比特成功翻转！记录此前累计失败次数
+                            o_fail_count <= fail_cnt;
+                            if (opcode_latched == 8'hC0) begin
+                                // 启动 DUT 与 Golden 并行计算
+                                o_dut_req_toggle <= ~o_dut_req_toggle;
+                                o_sem_fsm_state  <= S_RUN_DUT;
+                            end else begin
+                                // 8'hC1 仅恢复校验，不跑 DUT
+                                o_err_code      <= ERR_NONE;
+                                o_pl_ack_toggle <= i_ps_req_toggle;
+                                o_sem_fsm_state <= S_READY_IDLE;
+                            end
                         end else begin
-                            o_err_code <= ERR_NONE;
+                            // 未成功翻转：失败计数器自增
+                            if (fail_cnt >= MAX_FAIL_LIMIT) begin
+                                // 失败次数已超过 10 次 (fail_cnt + 1 == 11)，中止并上报 PS
+                                o_fail_count    <= fail_cnt + 4'd1;
+                                o_err_code      <= ERR_NO_FLIP;
+                                o_pl_ack_toggle <= i_ps_req_toggle;
+                                o_sem_fsm_state <= S_READY_IDLE;
+                            end else begin
+                                fail_cnt         <= fail_cnt + 4'd1;
+                                o_cmd_opcode     <= 8'hC0;
+                                o_cmd_lfa        <= lfa_latched;
+                                o_cmd_req_toggle <= ~o_cmd_req_toggle;
+                                o_sem_fsm_state  <= S_INJECT_CMD;
+                            end
                         end
+                    end
+                end
+
+                S_RUN_DUT: begin
+                    if (dut_run_done) begin
+                        o_dut_result    <= i_dut_result;
+                        o_golden_result <= i_golden_result;
+                        o_dut_mismatch  <= i_dut_mismatch;
+                        o_err_code      <= i_dut_timeout ? ERR_DUT_TIMEOUT : ERR_NONE;
                         o_pl_ack_toggle <= i_ps_req_toggle;
                         o_sem_fsm_state <= S_READY_IDLE;
                     end
@@ -234,6 +299,7 @@ module fault_inj_fsm (
                     o_sem_fsm_state  <= S_WAIT_INIT;
                     o_cmd_req_toggle <= 1'b0;
                     o_qry_req_toggle <= 1'b0;
+                    o_dut_req_toggle <= 1'b0;
                 end
             endcase
         end

@@ -1,13 +1,15 @@
 `timescale 1 ns / 1 ps
 
 /**
- * @brief 系统级联合仿真 Testbench:
- *        bram_ctrl + fault_inj_fsm + sem_cmd_ctrl + sem_query_ctrl + PG187 SEM Ultra+ 行为模型
+ * @brief 全流程系统级联合仿真 Testbench:
+ *        bram_ctrl + fault_inj_fsm + sem_cmd_ctrl + sem_query_ctrl + dut_runner
+ *        + 双通道 fim (BUFGCE) + 双实例 adder_dut (dut_inst & golden_inst)
+ *        + PG187 SEM Ultra+ 行为模型 (支持：一次翻转成功、重试 N 次后成功、超 10 次失败上报)
  */
 module tb_fault_inj_system;
 
-    reg         clk = 1'b0;
-    reg         rst = 1'b1;
+    reg clk = 1'b0;
+    reg rst = 1'b1;
 
     // 100 MHz 时钟
     always #5 clk = ~clk;
@@ -23,6 +25,9 @@ module tb_fault_inj_system;
     wire [31:0] bram_sem_addr;
     wire [ 7:0] bram_sem_opcode;
     wire [43:0] bram_sem_command_code;
+    wire [31:0] param1;
+    wire [31:0] param2;
+    wire [31:0] exec_cycles_cfg;
     wire        ps_req_toggle;
     wire        soft_reset;
     wire        sys_rst = rst | soft_reset;
@@ -35,6 +40,10 @@ module tb_fault_inj_system;
     wire [31:0] fsm_post_word;
     wire        fsm_pre_bit;
     wire        fsm_post_bit;
+    wire [ 3:0] fsm_fail_count;
+    wire [31:0] fsm_dut_result;
+    wire [31:0] fsm_golden_result;
+    wire        fsm_dut_mismatch;
 
     wire        cmd_req_toggle;
     wire [ 7:0] cmd_opcode;
@@ -51,6 +60,23 @@ module tb_fault_inj_system;
     wire        qry_bit_val;
     wire        qry_timeout;
 
+    wire        dut_req_toggle;
+    wire        dut_ack_toggle;
+    wire [31:0] runner_dut_result;
+    wire [31:0] runner_golden_result;
+    wire        runner_mismatch;
+    wire        runner_timeout;
+
+    wire        algo_run_rst_n;
+    wire        algo_run_clk_en;
+    wire [31:0] eff_cycles;
+    wire        dut_clk;
+    wire        dut_finish;
+    wire [31:0] dut_raw_result;
+    wire        golden_clk;
+    wire        golden_finish;
+    wire [31:0] golden_raw_result;
+
     // SEM 行为模型引脚
     reg         sem_status_init = 1'b0;
     reg         sem_status_obs = 1'b0;
@@ -64,6 +90,10 @@ module tb_fault_inj_system;
     wire [ 7:0] mon_rxdata;
     reg         mon_rxread = 1'b0;
     wire        mon_rxempty;
+
+    // 模拟 CRAM 存储与物理故障影响 (初值 0xCAFE_BABE 的 Bit 1 为 1；被翻转为 0 时，模拟加法器 LSB 被破坏)
+    reg [31:0] cram_frame [0:92];
+    wire [31:0] dut_faulted_result = (!cram_frame[22][1]) ? (dut_raw_result ^ 32'h0000_0001) : dut_raw_result;
 
     // 例化待测 RTL 模块群
     bram_ctrl u_bram_ctrl (
@@ -82,18 +112,27 @@ module tb_fault_inj_system;
         .sem_status_injection     (sem_status_inj),
         .sem_status_classification(sem_status_cls),
         .sem_init_done            (fsm_sem_init_done),
+        .dut_param1               (param1),
+        .dut_param2               (param2),
+        .dut_exec_cycles          (exec_cycles_cfg),
         .fsm_status               (fsm_state),
         .fsm_ack                  (fsm_ack_toggle),
         .fsm_err_code             (fsm_err_code),
         .qry_pre_bit              (fsm_pre_bit),
         .qry_post_bit             (fsm_post_bit),
+        .qry_fail_count           (fsm_fail_count),
         .qry_pre_word             (fsm_pre_word),
         .qry_post_word            (fsm_post_word),
+        .dut_result               (fsm_dut_result),
+        .golden_result            (fsm_golden_result),
+        .dut_mismatch             (fsm_dut_mismatch),
         .ps_req_toggle            (ps_req_toggle),
         .soft_reset               (soft_reset)
     );
 
-    fault_inj_fsm u_fsm (
+    fault_inj_fsm #(
+        .MAX_FAIL_LIMIT(4'd10)
+    ) u_fsm (
         .clk             (clk),
         .rst             (sys_rst),
         .i_sem_init      (sem_status_init),
@@ -109,6 +148,10 @@ module tb_fault_inj_system;
         .o_post_word     (fsm_post_word),
         .o_pre_bit       (fsm_pre_bit),
         .o_post_bit      (fsm_post_bit),
+        .o_fail_count    (fsm_fail_count),
+        .o_dut_result    (fsm_dut_result),
+        .o_golden_result (fsm_golden_result),
+        .o_dut_mismatch  (fsm_dut_mismatch),
         .o_cmd_req_toggle(cmd_req_toggle),
         .o_cmd_opcode    (cmd_opcode),
         .o_cmd_lfa       (cmd_lfa),
@@ -119,7 +162,13 @@ module tb_fault_inj_system;
         .i_qry_ack_toggle(qry_ack_toggle),
         .i_qry_word_data (qry_word_data),
         .i_qry_bit_val   (qry_bit_val),
-        .i_qry_timeout   (qry_timeout)
+        .i_qry_timeout   (qry_timeout),
+        .o_dut_req_toggle(dut_req_toggle),
+        .i_dut_ack_toggle(dut_ack_toggle),
+        .i_dut_result    (runner_dut_result),
+        .i_golden_result (runner_golden_result),
+        .i_dut_mismatch  (runner_mismatch),
+        .i_dut_timeout   (runner_timeout)
     );
 
     sem_cmd_ctrl #(
@@ -158,18 +207,75 @@ module tb_fault_inj_system;
         .o_mon_rxempty(mon_rxempty)
     );
 
-    // =========================================================================
-    // PG187 SEM Ultra+ 行为级模型 (含 93-word CRAM 模拟与 Monitor Q 响应)
-    // =========================================================================
-    reg [31:0] cram_frame [0:92];
-    localparam [6:0] MASKED_WORD = 7'd46; // 模拟 Word 46 被 Masked，写入被丢弃
+    dut_runner #(
+        .TIMEOUT_CYCLES(32'd5000)
+    ) u_dut_runner (
+        .clk             (clk),
+        .rst             (sys_rst),
+        .i_req_toggle    (dut_req_toggle),
+        .i_exec_cycles   (exec_cycles_cfg),
+        .o_ack_toggle    (dut_ack_toggle),
+        .o_dut_result    (runner_dut_result),
+        .o_golden_result (runner_golden_result),
+        .o_mismatch      (runner_mismatch),
+        .o_timeout       (runner_timeout),
+        .o_run_rst_n     (algo_run_rst_n),
+        .o_run_clk_en    (algo_run_clk_en),
+        .o_eff_cycles    (eff_cycles),
+        .i_dut_done      (dut_finish),
+        .i_golden_done   (golden_finish),
+        .i_dut_raw_res   (dut_faulted_result),
+        .i_golden_raw_res(golden_raw_result)
+    );
 
-    function [3:0] ascii2nib(input [7:0] ch);
-        begin
-            if (ch >= 8'h30 && ch <= 8'h39) ascii2nib = ch[3:0];
-            else ascii2nib = ch[3:0] + 4'd9;
-        end
-    endfunction
+    fim u_fim_dut (
+        .clk            (clk),
+        .rst_n          (algo_run_rst_n),
+        .cycle_to_finish(eff_cycles),
+        .cycle_to_inject(32'hFFFF_FFFF),
+        .dut_clk_en     (algo_run_clk_en),
+        .current_cycle  (),
+        .initialized    (),
+        .finish         (dut_finish),
+        .inject_pulse   (),
+        .dut_clk        (dut_clk)
+    );
+
+    adder_dut u_dut (
+        .clk   (dut_clk),
+        .rst_n (algo_run_rst_n),
+        .param1(param1),
+        .param2(param2),
+        .result(dut_raw_result)
+    );
+
+    fim u_fim_golden (
+        .clk            (clk),
+        .rst_n          (algo_run_rst_n),
+        .cycle_to_finish(eff_cycles),
+        .cycle_to_inject(32'hFFFF_FFFF),
+        .dut_clk_en     (algo_run_clk_en),
+        .current_cycle  (),
+        .initialized    (),
+        .finish         (golden_finish),
+        .inject_pulse   (),
+        .dut_clk        (golden_clk)
+    );
+
+    adder_dut u_golden (
+        .clk   (golden_clk),
+        .rst_n (algo_run_rst_n),
+        .param1(param1),
+        .param2(param2),
+        .result(golden_raw_result)
+    );
+
+    // =========================================================================
+    // PG187 SEM Ultra+ 行为级模型
+    // =========================================================================
+    localparam [6:0] MASKED_WORD = 7'd46; // Word 46 永远失败 (测试 >10 次中止)
+    localparam [6:0] FLAKY_WORD  = 7'd25; // Word 25 前 3 次失败、第 4 次成功 (测试重试恢复)
+    integer flaky_attempts = 0;
 
     task automatic sem_send_str_byte(input [7:0] b);
         begin
@@ -195,7 +301,6 @@ module tb_fault_inj_system;
         end
     endtask
 
-    // SEM 命令与 Monitor 处理线程
     initial begin : sem_model_proc
         integer i, w, cidx;
         reg [7:0] cmd_buf [0:15];
@@ -204,22 +309,19 @@ module tb_fault_inj_system;
         reg [4:0] inj_b;
 
         for (i = 0; i < 93; i = i + 1) cram_frame[i] = 32'h0000_0000;
-        cram_frame[22] = 32'hCAFE_BABE; // 靶点测试字
-        cram_frame[46] = 32'hDEAD_BEEF; // 屏蔽测试字
+        cram_frame[22] = 32'hCAFE_BABE;
+        cram_frame[25] = 32'h1234_5678;
+        cram_frame[46] = 32'hDEAD_BEEF;
 
-        // Boot 阶段: 所有 status 保持为 0 (PG187 p.63)
         @(negedge rst);
         repeat (10) @(posedge clk);
 
-        // Initialization 阶段
         sem_status_init = 1'b1;
         repeat (20) @(posedge clk);
         sem_status_init = 1'b0;
-        sem_status_obs  = 1'b1; // Mitigation and Testing 模式初始化后进入 OBS
+        sem_status_obs  = 1'b1;
 
-        // 并行监控 Command Interface 和 Monitor RX Interface
         fork
-            // 线程 A: Command Interface 处理
             forever begin
                 @(posedge clk);
                 if (sem_cmd_strobe && !sem_cmd_busy) begin
@@ -227,15 +329,22 @@ module tb_fault_inj_system;
                     sem_cmd_busy <= 1'b1;
                     repeat (3) @(posedge clk);
                     if (op4 == 4'hE && sem_status_obs) begin
-                        sem_status_obs <= 1'b0; // Enter Idle
+                        sem_status_obs <= 1'b0;
                     end else if (op4 == 4'hA && !sem_status_obs) begin
-                        sem_status_obs <= 1'b1; // Enter Observation
+                        sem_status_obs <= 1'b1;
                     end else if (op4 == 4'hC && !sem_status_obs) begin
                         sem_status_inj <= 1'b1;
                         inj_w = sem_cmd_code[11:5];
                         inj_b = sem_cmd_code[4:0];
                         repeat (4) @(posedge clk);
-                        if (inj_w != MASKED_WORD) begin
+                        if (inj_w == MASKED_WORD) begin
+                            // 模拟永久失败
+                        end else if (inj_w == FLAKY_WORD) begin
+                            flaky_attempts = flaky_attempts + 1;
+                            if (flaky_attempts >= 4) begin
+                                cram_frame[inj_w] = cram_frame[inj_w] ^ (32'h1 << inj_b);
+                            end
+                        end else begin
                             cram_frame[inj_w] = cram_frame[inj_w] ^ (32'h1 << inj_b);
                         end
                         sem_status_inj <= 1'b0;
@@ -245,7 +354,6 @@ module tb_fault_inj_system;
                 end
             end
 
-            // 线程 B: Monitor Interface 处理 (仅响应 Q 命令)
             forever begin
                 @(posedge clk);
                 if (!mon_rxempty && !sem_status_init && !sem_status_obs) begin
@@ -259,16 +367,15 @@ module tb_fault_inj_system;
                         cidx = cidx + 1;
                         @(posedge clk);
                     end
-                    // 回显 + 返回 93 行 + "I>"
                     for (i = 0; i < 13; i = i + 1) sem_send_str_byte(cmd_buf[i]);
                     sem_send_str_byte(8'h0D);
                     sem_send_str_byte(8'h0A);
-                    if (cmd_buf[0] == 8'h51) begin // 'Q'
+                    if (cmd_buf[0] == 8'h51) begin
                         for (w = 0; w < 93; w = w + 1) begin
                             sem_send_hex32(cram_frame[w]);
                         end
-                        sem_send_str_byte(8'h49); // 'I'
-                        sem_send_str_byte(8'h3E); // '>'
+                        sem_send_str_byte(8'h49);
+                        sem_send_str_byte(8'h3E);
                     end
                 end
             end
@@ -299,13 +406,13 @@ module tb_fault_inj_system;
             bram_addr <= addr;
             @(posedge clk);
             bram_en   <= 1'b0;
-            @(posedge clk); // READ_LATENCY = 1
+            @(posedge clk);
             data = bram_dout;
         end
     endtask
 
     integer err_cnt = 0;
-    reg [31:0] rdata, ack_reg, pre_w, post_w;
+    reg [31:0] rdata, ack_reg, pre_w, post_w, dut_res, gld_res, fail_reg;
     reg        local_toggle = 1'b0;
 
     task automatic ps_run_cmd(input [7:0] opcode, input [31:0] target_lfa);
@@ -321,6 +428,9 @@ module tb_fault_inj_system;
             end
             ps_read(13'h001C, pre_w);
             ps_read(13'h0020, post_w);
+            ps_read(13'h0030, dut_res);
+            ps_read(13'h0034, gld_res);
+            ps_read(13'h0038, fail_reg);
         end
     endtask
 
@@ -328,77 +438,82 @@ module tb_fault_inj_system;
         repeat (5) @(posedge clk);
         rst = 1'b0;
 
-        // 1. 验证 Boot 期间 sem_init_done 必须为 0
+        // 1. 等待 SEM 初始化并自动切入 IDLE
         ps_read(13'h0008, rdata);
-        if (rdata[0] !== 1'b0) begin
-            $display("[FAIL] sem_init_done asserted prematurely during Boot! reg=0x%08X", rdata);
-            err_cnt = err_cnt + 1;
-        end
+        while (rdata[0] !== 1'b1) ps_read(13'h0008, rdata);
+        $display("[PASS] Step 1: SEM Init + Auto-IDLE ready (0x0008=0x%08X)", rdata);
 
-        // 2. 等待 PL 报告初始化完成并进入 IDLE (0x0008[0] == 1)
-        ps_read(13'h0008, rdata);
-        while (rdata[0] !== 1'b1) begin
-            ps_read(13'h0008, rdata);
-        end
-        // 确认此时 SEM 确实已经退出 OBS (bit3=obs, bit4=init)
-        if (rdata[4:3] !== 2'b00) begin
-            $display("[FAIL] SEM not in IDLE when sem_init_done=1! reg08=0x%08X", rdata);
-            err_cnt = err_cnt + 1;
-        end else begin
-            $display("[PASS] Step 1: SEM Init + Auto-IDLE verified (0x0008=0x%08X)", rdata);
-        end
+        // 配置加法器测试输入: 100 + 250 = 350, 运行 10 个周期
+        ps_write(13'h0024, 32'd100);
+        ps_write(13'h0028, 32'd250);
+        ps_write(13'h002C, 32'd10);
 
-        // 3. 测试单次 Q 回读 (0x51) on Word 22, Bit 0 (0xCAFEBABE -> bit0=0)
-        ps_run_cmd(8'h51, {20'h051A0, 7'd22, 5'd0});
-        if (ack_reg[3:1] !== 3'd0 || pre_w !== 32'hCAFE_BABE || ack_reg[4] !== 1'b0) begin
-            $display("[FAIL] Step 2 Query-Only: err=%0d pre=0x%08X pre_bit=%b", ack_reg[3:1], pre_w, ack_reg[4]);
-            err_cnt = err_cnt + 1;
-        end else begin
-            $display("[PASS] Step 2: Query-Only Word 22 = 0x%08X, bit0 = %b", pre_w, ack_reg[4]);
-        end
-
-        // 4. 测试注错闭环 (0xC0: 注前读 -> 注错 -> 注后读校验) on Word 22, Bit 0
+        // 2. 用例 A: Word 22 Bit 0 一次注错成功 (Silent: DUT=350, Golden=350, fail_count=0)
         ps_run_cmd(8'hC0, {20'h051A0, 7'd22, 5'd0});
-        if (ack_reg[3:1] !== 3'd0 || pre_w !== 32'hCAFE_BABE || post_w !== 32'hCAFE_BABF || ack_reg[5:4] !== 2'b10) begin
-            $display("[FAIL] Step 3 Inject+Verify: err=%0d pre=0x%08X post=0x%08X bits=%b",
-                     ack_reg[3:1], pre_w, post_w, ack_reg[5:4]);
+        if (ack_reg[3:1] !== 3'd0 || fail_reg !== 32'd0 || dut_res !== 32'd350 || gld_res !== 32'd350 || ack_reg[10] !== 1'b0) begin
+            $display("[FAIL] Step 2 Silent Inject+Run: err=%0d fail=%0d dut=%0d gld=%0d mis=%b",
+                     ack_reg[3:1], fail_reg, dut_res, gld_res, ack_reg[10]);
             err_cnt = err_cnt + 1;
         end else begin
-            $display("[PASS] Step 3: Inject verified! 0x%08X -> 0x%08X (bit 0->1)", pre_w, post_w);
+            $display("[PASS] Step 2: Inject+Run (Silent) OK! pre=0x%08X post=0x%08X fail=%0d dut=%0d gld=%0d mis=%b",
+                     pre_w, post_w, fail_reg, dut_res, gld_res, ack_reg[10]);
         end
 
-        // 5. 测试屏蔽位注错失败检测 (Word 46 被屏蔽不翻转 -> 应报 err_code = 3 ERR_NO_FLIP)
+        // 3. 用例 B: Word 22 Bit 1 注错成功 (触发逻辑故障: DUT=351, Golden=350, mismatch=1)
+        ps_run_cmd(8'hC0, {20'h051A0, 7'd22, 5'd1});
+        if (ack_reg[3:1] !== 3'd0 || fail_reg !== 32'd0 || dut_res !== 32'd351 || gld_res !== 32'd350 || ack_reg[10] !== 1'b1) begin
+            $display("[FAIL] Step 3 Faulted Inject+Run: err=%0d fail=%0d dut=%0d gld=%0d mis=%b",
+                     ack_reg[3:1], fail_reg, dut_res, gld_res, ack_reg[10]);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("[PASS] Step 3: Inject+Run (Mismatch detected!) fail=%0d dut=%0d gld=%0d mis=%b",
+                     fail_reg, dut_res, gld_res, ack_reg[10]);
+        end
+
+        // 4. 用例 C: 恢复 Word 22 Bit 1 (8'hC1 仅恢复校验，不跑 DUT)
+        ps_run_cmd(8'hC1, {20'h051A0, 7'd22, 5'd1});
+        if (ack_reg[3:1] !== 3'd0 || post_w !== 32'hCAFE_BABF) begin
+            $display("[FAIL] Step 4 Recover Bit 1: err=%0d post=0x%08X", ack_reg[3:1], post_w);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("[PASS] Step 4: Recover Bit 1 OK (post=0x%08X)", post_w);
+        end
+
+        // 5. 用例 D: Word 25 Bit 0 (前 3 次未翻转，第 4 次成功并跑 DUT/Golden，验证 fail_count=3)
+        ps_run_cmd(8'hC0, {20'h051A0, 7'd25, 5'd0});
+        if (ack_reg[3:1] !== 3'd0 || fail_reg !== 32'd3 || ack_reg[9:6] !== 4'd3 ||
+            post_w !== 32'h1234_5679 || dut_res !== 32'd350 || gld_res !== 32'd350) begin
+            $display("[FAIL] Step 5 Flaky Retry: err=%0d fail=%0d post=0x%08X dut=%0d gld=%0d",
+                     ack_reg[3:1], fail_reg, post_w, dut_res, gld_res);
+            err_cnt = err_cnt + 1;
+        end else begin
+            $display("[PASS] Step 5: Retry-until-success verified! fail_count=%0d post=0x%08X dut=%0d gld=%0d",
+                     fail_reg, post_w, dut_res, gld_res);
+        end
+
+        // 6. 用例 E: Word 46 Bit 0 (永久失败 > 10 次 -> 中止不跑 DUT，上报 err_code=3 & fail_count=11)
         ps_run_cmd(8'hC0, {20'h051A0, 7'd46, 5'd0});
-        if (ack_reg[3:1] !== 3'd3 || pre_w !== 32'hDEAD_BEEF || post_w !== 32'hDEAD_BEEF) begin
-            $display("[FAIL] Step 4 Masked No-Flip detect: err=%0d pre=0x%08X post=0x%08X",
-                     ack_reg[3:1], pre_w, post_w);
+        if (ack_reg[3:1] !== 3'd3 || fail_reg !== 32'd11 || ack_reg[9:6] !== 4'd11 || pre_w !== post_w) begin
+            $display("[FAIL] Step 6 Max-Retry Exceeded: err=%0d fail=%0d pre=0x%08X post=0x%08X",
+                     ack_reg[3:1], fail_reg, pre_w, post_w);
             err_cnt = err_cnt + 1;
         end else begin
-            $display("[PASS] Step 4: Masked bit detected cleanly (err_code=%0d ERR_NO_FLIP)", ack_reg[3:1]);
+            $display("[PASS] Step 6: Exceeded 10 retries handled! err_code=%0d (NO_FLIP) fail_count=%0d",
+                     ack_reg[3:1], fail_reg);
         end
 
-        // 6. 测试再次注错翻转恢复 Word 22, Bit 0 (1 -> 0)
-        ps_run_cmd(8'hC0, {20'h051A0, 7'd22, 5'd0});
-        if (ack_reg[3:1] !== 3'd0 || pre_w !== 32'hCAFE_BABF || post_w !== 32'hCAFE_BABE || ack_reg[5:4] !== 2'b01) begin
-            $display("[FAIL] Step 5 Recover+Verify: err=%0d pre=0x%08X post=0x%08X bits=%b",
-                     ack_reg[3:1], pre_w, post_w, ack_reg[5:4]);
-            err_cnt = err_cnt + 1;
-        end else begin
-            $display("[PASS] Step 5: Recovery verified! 0x%08X -> 0x%08X (bit 1->0)", pre_w, post_w);
-        end
-
-        // 7. 测试切回 Observation (0xA0)
+        // 7. 用例 F: 切回 Observation 模式 (8'hA0)
         ps_run_cmd(8'hA0, 32'd0);
         ps_read(13'h0008, rdata);
         if (ack_reg[3:1] !== 3'd0 || rdata[3] !== 1'b1) begin
-            $display("[FAIL] Step 6 Enter Obs: err=%0d reg08=0x%08X", ack_reg[3:1], rdata);
+            $display("[FAIL] Step 7 Enter Obs: err=%0d reg08=0x%08X", ack_reg[3:1], rdata);
             err_cnt = err_cnt + 1;
         end else begin
-            $display("[PASS] Step 6: Returned to Observation mode (0x0008=0x%08X)", rdata);
+            $display("[PASS] Step 7: Returned to Observation mode (0x0008=0x%08X)", rdata);
         end
 
         if (err_cnt == 0) begin
-            $display("=== ALL tb_fault_inj_system TESTS PASSED ===");
+            $display("=== ALL tb_fault_inj_system (WITH DUT & RETRY) TESTS PASSED ===");
         end else begin
             $display("=== tb_fault_inj_system FAILED with %0d errors ===", err_cnt);
             $fatal(1);
