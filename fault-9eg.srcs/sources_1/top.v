@@ -50,6 +50,17 @@ module top ();
     wire [43:0] command_code;
     assign command_code = {ia_upper[7:4], ia_upper[3:0], 4'b0000, ia_lower[31:0]};
 
+    // 4.1 fault_inj_fsm <-> sem_cmd_ctrl 互联信号
+    wire        fsm_sem_init_done;
+    wire [ 3:0] fsm_state;
+    wire        cmd_req_toggle;
+    wire [ 7:0] cmd_opcode;
+    wire [31:0] cmd_lfa;
+    wire        cmd_ack_toggle;
+    wire        cmd_timeout;
+    wire        sem_cmd_strobe;
+    wire [43:0] sem_cmd_code;
+
     // =========================================================================
     // 模块 1: Block Design 顶层包装
     // =========================================================================
@@ -69,34 +80,36 @@ module top ();
      * @brief 状态机
      */
     fault_inj_fsm fault_inj_fsm_inst (
-        .clk(pl_clk),
-        .rst(pl_rst),
-        .i_sem_init(status_initialization),
-        .i_sem_obs(status_observation),
-        .o_sem_init_done(),
-        .o_sem_fsm_state(),
-		
-		.o_cmd_req_toggle(),
-		.o_cmd_opcode(),
-		.o_cmd_lfa(),
-		.i_cmd_ack_toggle(),
-		.i_cmd_timeout()
+        .clk             (pl_clk),
+        .rst             (pl_rst),
+        .i_sem_init      (status_initialization),
+        .i_sem_obs       (status_observation),
+        .o_sem_init_done (fsm_sem_init_done),
+        .o_sem_fsm_state (fsm_state),
+
+        .o_cmd_req_toggle(cmd_req_toggle),
+        .o_cmd_opcode    (cmd_opcode),
+        .o_cmd_lfa       (cmd_lfa),
+        .i_cmd_ack_toggle(cmd_ack_toggle),
+        .i_cmd_timeout   (cmd_timeout)
     );
-	
-	sem_cmd_ctrl sem_cmd_ctrl_inst(
-		.clk(pl_clk),
-		.rst(pl_rst),
-		
-		.i_req_toggle(),
-		.i_command_type(),
-		.i_lfa(),
-		.command_busy(),
-		
-		.o_ack_toggle(),
-		.o_timeout(),
-		.o_inject_strobe(),
-		.o_command_code()
-	);
+
+    sem_cmd_ctrl sem_cmd_ctrl_inst (
+        .clk         (pl_clk),
+        .rst         (pl_rst),
+
+        .i_req_toggle(cmd_req_toggle),
+        .i_cmd_opcode(cmd_opcode),
+        .i_lfa       (cmd_lfa),
+        .o_ack_toggle(cmd_ack_toggle),
+        .o_timeout   (cmd_timeout),
+
+        .i_sem_busy  (command_busy),
+        .i_sem_obs   (status_observation),
+        .i_sem_inj   (status_injection),
+        .o_sem_strobe(sem_cmd_strobe),
+        .o_sem_code  (sem_cmd_code)
+    );
 	
 
     // =========================================================================
@@ -207,7 +220,7 @@ module top ();
 
 
         // 必须要求command_busy为低时有效
-        .command_strobe(inject_pulse),
+        .command_strobe(sem_cmd_strobe),
 
         // strobe被采样之后，置高，表示正在解析和执行命令
         .command_busy  (command_busy),
@@ -215,7 +228,7 @@ module top ();
 
         // 命令码，44bit，低32bit为{SLR(2), Frame(18), Word(7), Bit(5)}, 
         // 采样：command_strobe为高，并且clk为上升沿时候采样
-        .command_code  (command_code),
+        .command_code  (sem_cmd_code),
 
 
 

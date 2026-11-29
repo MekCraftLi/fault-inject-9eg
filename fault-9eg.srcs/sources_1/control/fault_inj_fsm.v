@@ -21,7 +21,7 @@ module fault_inj_fsm (
     reg sem_init_d1;
 
 
-    always @(posedge clk or posedge rst) begin
+    always @(posedge clk) begin
         if (rst) begin
             sem_init_d1 <= 1'b0;
         end else begin
@@ -33,7 +33,7 @@ module fault_inj_fsm (
 
     // 检测 sem_init 信号的下降沿
     wire init_fall_edge = (sem_init_d1 == 1'b1) && (i_sem_init == 1'b0);
-    wire sem_cmd_done = o_cmd_req_toggle == i_cmd_ack_toggle;
+    wire sem_cmd_done = (o_cmd_req_toggle == i_cmd_ack_toggle);
 
 
     localparam S_WAIT_INIT = 4'b0000;
@@ -42,11 +42,11 @@ module fault_inj_fsm (
     localparam S_STATUS_IDLE = 4'b0011;
     localparam S_SEM_ERR = 4'b1111;
 
-    always @(posedge clk or posedge rst) begin
+    always @(posedge clk) begin
         if (rst) begin
             o_sem_init_done  <= 1'b0;
             o_sem_fsm_state  <= S_WAIT_INIT;
-            o_cmd_reg_toggle <= 1'b0;
+            o_cmd_req_toggle <= 1'b0;
             o_cmd_opcode     <= 8'd0;
             o_cmd_lfa        <= 32'd0;
         end else begin
@@ -68,20 +68,33 @@ module fault_inj_fsm (
                         if (sem_cmd_done) begin
                             o_cmd_opcode     <= 8'hE0;
                             o_cmd_lfa        <= 32'b0;
-                            o_cmd_req_toggle <= ~i_cmd_ack_toggle;
+                            o_cmd_req_toggle <= ~o_cmd_req_toggle;
                             o_sem_fsm_state  <= S_WAIT_SEM_DONE;
                         end
                     end
                 end
 
                 S_WAIT_SEM_DONE: begin
-                    if (sem_cmd_done) begin
+                    if (i_cmd_timeout) begin
+                        o_sem_fsm_state <= S_SEM_ERR;
+                    end else if (sem_cmd_done) begin
                         o_sem_fsm_state <= S_STATUS_IDLE;
                     end
                 end
 
+                S_STATUS_IDLE: begin
+                    o_sem_fsm_state <= S_STATUS_IDLE;
+                end
 
-                default: ;
+                S_SEM_ERR: begin
+                    o_sem_fsm_state <= S_SEM_ERR;
+                end
+
+                default: begin
+                    o_sem_init_done  <= 1'b0;
+                    o_sem_fsm_state  <= S_WAIT_INIT;
+                    o_cmd_req_toggle <= 1'b0;
+                end
             endcase
         end
     end
