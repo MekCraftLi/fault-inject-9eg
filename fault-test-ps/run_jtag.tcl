@@ -11,6 +11,8 @@ puts "\[INFO\]: Initializing PSU & releasing CSU PCAP lock before FPGA config...
 set psu_init_file [file normalize "./bsp/psu_init.tcl"]
 if {[file exists $psu_init_file]} {
     targets -set -nocase -filter {name =~ "*PSU*"}
+    catch {rst -system}
+    after 300
     source $psu_init_file
     psu_init
     catch {mwr 0xFFCA3008 [expr {[mrd -value 0xFFCA3008] & ~1}]}
