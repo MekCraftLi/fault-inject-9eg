@@ -42,7 +42,7 @@ struct SharedTestLog {
         uint32_t effect;
         uint32_t recovered;
         uint32_t durationUs;
-    } entries[512];
+    } entries[8192];
 };
 
 static constexpr uintptr_t SHARED_LOG_ADDR = 0x20000000U;
@@ -161,7 +161,7 @@ int main() {
         summary.record(eff, totalUs, recovered);
 
         log->completedCount = i + 1;
-        if (i < 512U) {
+        if (i < 8192U) {
             log->entries[i].far        = tgt.far;
             log->entries[i].expected   = inj.goldenResult;
             log->entries[i].actual     = inj.dutResult;
@@ -180,19 +180,29 @@ int main() {
             log->recoveryFailureCount++;
         }
 
-        xil_printf("| %2u/%2u | %5u | %2u:%-2u | 0x%08X | %u->%u | %08X->%08X | %2u | %08X/%08X | %-11s | %-5s | %5u |\r\n",
-                   i + 1, ALL_TARGET_COUNT,
-                   static_cast<unsigned>(tgt.frame),
-                   static_cast<unsigned>(tgt.word),
-                   static_cast<unsigned>(tgt.bit),
-                   tgt.far,
-                   inj.preBit, inj.postBit,
-                   inj.preWord, inj.postWord,
-                   inj.failCount,
-                   inj.dutResult, inj.goldenResult,
-                   (!inj.ok) ? toString(inj.errCode) : effectToStr(eff),
-                   recovered ? "PASS" : "FAIL",
-                   totalUs);
+        if (!inj.ok || !recovered || eff != FaultEffect::Silent) {
+            xil_printf("| %4u/%-4u | %5u | %2u:%-2u | 0x%08X | %u->%u | %08X->%08X | %2u | %08X/%08X | %-11s | %-5s | %5u |\r\n",
+                       i + 1, ALL_TARGET_COUNT,
+                       static_cast<unsigned>(tgt.frame),
+                       static_cast<unsigned>(tgt.word),
+                       static_cast<unsigned>(tgt.bit),
+                       tgt.far,
+                       inj.preBit, inj.postBit,
+                       inj.preWord, inj.postWord,
+                       inj.failCount,
+                       inj.dutResult, inj.goldenResult,
+                       (!inj.ok) ? toString(inj.errCode) : effectToStr(eff),
+                       recovered ? "PASS" : "FAIL",
+                       totalUs);
+        } else if (((i + 1U) % 500U) == 0U || (i + 1U) == ALL_TARGET_COUNT) {
+            xil_printf("[Progress] %4u/%u Silent=%u Tolerable=%u Intolerable=%u SysFail=%u RecovFail=%u\r\n",
+                       i + 1U, ALL_TARGET_COUNT,
+                       summary.silentInjections,
+                       summary.tolerableInjections,
+                       summary.intolerableInjections,
+                       summary.systemFailureInjections,
+                       summary.recoveryFailures);
+        }
     }
 
     xil_printf("-------------------------------------------------------------------------------------------------------------\r\n");
