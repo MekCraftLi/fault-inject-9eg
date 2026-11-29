@@ -1,13 +1,8 @@
 /**
  *******************************************************************************
  * @file    main.cpp
- * @brief   ZYNQ UltraScale+ (AXU9EG) PS SEM Fault Injection Platform
- *          DUT: 32-bit Adder (Target: fault-9eg)
- *          Full PBlock Screening with 4-Vector ATPG Suite (100% Logic Activation)
- *******************************************************************************
- * @author  MekLi
- * @date    2026/11/17
- * @version 4.0
+ * @brief   ZYNQ UltraScale+ (XCZU9EG) PS-PL Closed-Loop Fault Injection App
+ *          Matches PL hardware: bram_ctrl + fault_inj_fsm + sem_query_ctrl + dut_runner
  *******************************************************************************
  */
 
@@ -16,314 +11,209 @@
 #include "xil_io.h"
 #include "xil_printf.h"
 #include "xparameters.h"
-#include "xuartps_hw.h"
 
 #include "hal/zynqsem_hal.hpp"
 #include "drivers/sem-device.hpp"
 #include "utils/time.hpp"
-
-#include "test/fault_test_orchestrator.hpp"
-#include "test/policies/table_far_policy.hpp"
-#include "test/reporters/uart_reporter.hpp"
-#include "test/idut_driver.hpp"
+#include "test/test_types.hpp"
 #include "application/ebd_table.h"
 
 #ifndef XPAR_BRAM_0_BASEADDR
 #define XPAR_BRAM_0_BASEADDR 0x80000000U
 #endif
 
-// =============================================================================
-// 1. 4-Vector ATPG 测试激励与评估结构 (实现 100% 逻辑网表覆盖)
-// =============================================================================
-struct TestVector {
-    uint32_t a;
-    uint32_t b;
-    uint32_t expected;
-    const char* desc;
-};
-
-static const TestVector ATPG_SUITE[4] = {
-    {0x00000000U, 0x00000000U, 0x00000000U, "Zero Baseline (Stuck-at-1)"},
-    {0xFFFFFFFFU, 0x00000000U, 0xFFFFFFFFU, "A-Path Straight-Through"},
-    {0x00000000U, 0xFFFFFFFFU, 0xFFFFFFFFU, "B-Path Straight-Through"},
-    {0xFFFFFFFFU, 0x00000001U, 0x00000000U, "32-bit Full Carry Propagation"}
-};
-
-struct MultiVectorOutput {
-    uint32_t actual[4];
-};
-
-struct MultiVectorMetrics {
-    uint32_t expected{0};
-    uint32_t actual{0};
-    int32_t  diff{0};
-    uint32_t failedMask{0};
-};
-
-// =============================================================================
-// 2. Multi-Vector 硬件驱动器
-// =============================================================================
-class MultiVectorAdderDriver : public IDutDriver {
-private:
-    uintptr_t baseAddr_{0};
-    MultiVectorOutput output_{};
-    bool done_{false};
-
-    static constexpr uint32_t kOffsetInput1   = 0x1C; // param1
-    static constexpr uint32_t kOffsetInput2   = 0x20; // param2
-    static constexpr uint32_t kOffsetOutput   = 0x30; // dut_result
-    static constexpr uint32_t kOffsetExpired  = 0x2C; // expired_cycle
-    static constexpr uint32_t kOffsetResetRtl = 0x10; // reset_rtl
-
-public:
-    explicit MultiVectorAdderDriver(uintptr_t baseAddr)
-        : baseAddr_(baseAddr) {}
-
-    void reset() override {
-        done_ = false;
-        memset(&output_, 0, sizeof(output_));
-    }
-
-    void sendInput(ByteSpan byteSpan) override {
-        (void)byteSpan;
-        // 驱动器内置 4-Vector 测试集
-    }
-
-    void stepClock(uint32_t cycles = 1) override {
-        (void)cycles;
-        if (baseAddr_ == 0) return;
-
-        // 确保计算期间不产生注错脉冲
-        Xil_Out32(baseAddr_ + 0x18, 0xFFFFFFFFU); // inject_cycle
-        Xil_Out32(baseAddr_ + 0x14, 500);          // execution_cyc_length
-        Xil_Out32(baseAddr_ + 0x0C, 1);            // dut_clk_en
-
-        // 依次对 4 组极限激励进行物理计算与状态采样
-        for (size_t i = 0; i < 4; ++i) {
-            Xil_Out32(baseAddr_ + kOffsetInput1, ATPG_SUITE[i].a);
-            Xil_Out32(baseAddr_ + kOffsetInput2, ATPG_SUITE[i].b);
-
-            // 脉冲触发软复位重置 FIM 计数器
-            Xil_Out32(baseAddr_ + kOffsetResetRtl, 1);
-            Xil_Out32(baseAddr_ + kOffsetResetRtl, 0);
-
-            // 等待 FIM 门控周期结束
-            for (int w = 0; w < 5000; ++w) {
-                if ((Xil_In32(baseAddr_ + kOffsetExpired) & 0x1) != 0) {
-                    break;
-                }
-            }
-            output_.actual[i] = Xil_In32(baseAddr_ + kOffsetOutput);
-        }
-        done_ = true;
-    }
-
-    bool isDone(utils::Timeout timeout) override {
-        (void)timeout;
-        return done_;
-    }
-
-    size_t getOutput(void* buff, size_t len) override {
-        if (buff != nullptr && len >= sizeof(MultiVectorOutput)) {
-            memcpy(buff, &output_, sizeof(MultiVectorOutput));
-            return sizeof(MultiVectorOutput);
-        }
-        return 0;
-    }
-};
-
-// =============================================================================
-// 3. Multi-Vector 领域评估器
-// =============================================================================
-class MultiVectorEvaluator : public IDutEvaluator<MultiVectorMetrics> {
-public:
-    EvaluationResult<MultiVectorMetrics> evaluate(ByteSpan golden, ByteSpan actual) override {
-        MultiVectorMetrics metrics{};
-        metrics.expected = ATPG_SUITE[3].expected;
-        metrics.actual   = ATPG_SUITE[3].expected;
-        metrics.diff     = 0;
-        metrics.failedMask = 0;
-
-        if (golden.size() < sizeof(MultiVectorOutput) || actual.size() < sizeof(MultiVectorOutput)) {
-            return EvaluationResult<MultiVectorMetrics>(FaultEffect::SystemFailure, metrics);
-        }
-
-        const auto* goldOut = reinterpret_cast<const MultiVectorOutput*>(golden.data());
-        const auto* actOut  = reinterpret_cast<const MultiVectorOutput*>(actual.data());
-
-        bool hasError = false;
-        bool isTolerable = true;
-
-        for (size_t i = 0; i < 4; ++i) {
-            if (actOut->actual[i] != goldOut->actual[i]) {
-                hasError = true;
-                metrics.failedMask |= (1U << i);
-                int32_t d = static_cast<int32_t>(actOut->actual[i] - goldOut->actual[i]);
-                metrics.expected = goldOut->actual[i];
-                metrics.actual   = actOut->actual[i];
-                metrics.diff     = d;
-                if (d != 1 && d != -1) {
-                    isTolerable = false;
-                }
-            }
-        }
-
-        if (!hasError) {
-            return EvaluationResult<MultiVectorMetrics>(FaultEffect::Silent, metrics);
-        } else if (isTolerable) {
-            return EvaluationResult<MultiVectorMetrics>(FaultEffect::Tolerable, metrics);
-        } else {
-            return EvaluationResult<MultiVectorMetrics>(FaultEffect::Intolerable, metrics);
-        }
-    }
-};
-
-// =============================================================================
-// 4. DDR4 内存遥测日志结构 (物理基地址 0x20000000，供 JTAG/XSDB 直读验证)
-// =============================================================================
 struct SharedTestLog {
-    uint32_t magic;                 // 0x53454D31 ("SEM1")
-    uint32_t status;                // 0=Init, 1=Running, 2=Done
-    uint32_t totalCount;            // 总注入靶点数
-    uint32_t completedCount;        // 已完成注入数
-    uint32_t silentCount;           // 静默故障数
-    uint32_t tolerableCount;        // 可容忍故障数
-    uint32_t intolerableCount;      // 关键/不可容忍故障数
-    uint32_t systemFailureCount;    // 系统挂死故障数
-    uint32_t recoveryFailureCount;  // 恢复失败数
-    uint32_t baselineGolden;        // 基准计算校验字
-    uint32_t baselineActual;        // 实测计算校验字
+    uint32_t magic;
+    uint32_t status;
+    uint32_t totalCount;
+    uint32_t completedCount;
+    uint32_t silentCount;
+    uint32_t tolerableCount;
+    uint32_t intolerableCount;
+    uint32_t systemFailureCount;
+    uint32_t recoveryFailureCount;
+    uint32_t baselineGolden;
+    uint32_t baselineActual;
     struct Entry {
-        uint32_t far;               // 注入 LFA 地址
-        uint32_t expected;          // 预期输出值
-        uint32_t actual;            // 注错后硬件实测值
-        int32_t  diff;              // 计算误差 (actual - expected)
-        uint32_t effect;            // 0=Silent, 1=Tolerable, 2=Intolerable, 3=SysFail
-        uint32_t recovered;         // 1=恢复成功, 0=恢复失败
-        uint32_t durationUs;        // 单次迭代耗时 (微秒)
+        uint32_t far;
+        uint32_t expected;
+        uint32_t actual;
+        int32_t  diff;
+        uint32_t effect;
+        uint32_t recovered;
+        uint32_t durationUs;
     } entries[512];
 };
 
 static constexpr uintptr_t SHARED_LOG_ADDR = 0x20000000U;
 
-// 双通道上报观察者
-template <typename MetricsType = MultiVectorMetrics>
-class CompositeReporter : public ITestReporter<MetricsType> {
-private:
-    volatile SharedTestLog* log_{reinterpret_cast<volatile SharedTestLog*>(SHARED_LOG_ADDR)};
-    UartReporter<MetricsType> uartReporter_;
-
-public:
-    void onTestStart(size_t total_count) override {
-        uartReporter_.onTestStart(total_count);
-        log_->magic                = 0x53454D31U;
-        log_->status               = 1; // Running
-        log_->totalCount           = static_cast<uint32_t>(total_count);
-        log_->completedCount       = 0;
-        log_->silentCount          = 0;
-        log_->tolerableCount       = 0;
-        log_->intolerableCount     = 0;
-        log_->systemFailureCount   = 0;
-        log_->recoveryFailureCount = 0;
-        log_->baselineGolden       = 0x00000000U;
-        log_->baselineActual       = 0x00000000U;
+static const char* effectToStr(FaultEffect eff) {
+    switch (eff) {
+        case FaultEffect::Silent:        return "Silent";
+        case FaultEffect::Tolerable:     return "Tolerable";
+        case FaultEffect::Intolerable:   return "Intolerable";
+        case FaultEffect::SystemFailure: return "SysFail";
+        default:                         return "Unknown";
     }
+}
 
-    void onIterationComplete(const InjectionRecord<MetricsType>& record, size_t current_index, size_t total_count) override {
-        uartReporter_.onIterationComplete(record, current_index, total_count);
-
-        log_->completedCount = static_cast<uint32_t>(current_index);
-        if (current_index > 0 && current_index <= 512) {
-            size_t idx = current_index - 1;
-            log_->entries[idx].far        = record.address.far;
-            log_->entries[idx].expected   = record.evalResult.metrics.expected;
-            log_->entries[idx].actual     = record.evalResult.metrics.actual;
-            log_->entries[idx].diff       = record.evalResult.metrics.diff;
-            log_->entries[idx].effect     = static_cast<uint32_t>(record.evalResult.effect);
-            log_->entries[idx].recovered  = record.recovered ? 1U : 0U;
-            log_->entries[idx].durationUs = record.durationUs;
-        }
-
-        switch (record.evalResult.effect) {
-            case FaultEffect::Silent:         log_->silentCount++; break;
-            case FaultEffect::Tolerable:      log_->tolerableCount++; break;
-            case FaultEffect::Intolerable:    log_->intolerableCount++; break;
-            case FaultEffect::SystemFailure:  log_->systemFailureCount++; break;
-        }
-
-        if (!record.recovered) {
-            log_->recoveryFailureCount++;
-        }
-    }
-
-    void onTestFinish(const TestSummary& summary) override {
-        uartReporter_.onTestFinish(summary);
-        log_->status = 2; // Finished
-    }
-};
-
-// =============================================================================
-// 5. 顶层主执行流程
-// =============================================================================
 int main() {
-    // 1. 释放 9EG CSU PCAP 锁，将 ICAPE3 物理总线让渡给 PL 端的 SEM 控制器
+    // 1. Release CSU PCAP lock so PL SEM ICAPE3 owns configuration read/write
     constexpr uintptr_t CSU_PCAP_CTRL_REG = 0xFFCA3008U;
-    uint32_t pcap_ctrl = Xil_In32(CSU_PCAP_CTRL_REG);
-    Xil_Out32(CSU_PCAP_CTRL_REG, pcap_ctrl & ~0x1U);
+    uint32_t pcapBefore = Xil_In32(CSU_PCAP_CTRL_REG);
+    Xil_Out32(CSU_PCAP_CTRL_REG, pcapBefore & ~0x1U);
+    uint32_t pcapAfter = Xil_In32(CSU_PCAP_CTRL_REG);
 
-    xil_printf("\r\n==================================================\r\n");
-    xil_printf("  ZYNQ UltraScale+ (9EG) Full PBlock Fault Test   \r\n");
-    xil_printf("  Platform: ALINX AXU9EG (XCZU9EG-FFVB1156-2-I)   \r\n");
-    xil_printf("  DUT: 32-bit Adder (bram_ctrl mapped)            \r\n");
-    xil_printf("  Test Vector: 4-Vector Full ATPG Suite           \r\n");
-    xil_printf("  Targets: %d Unique PBlock Bits (Frame 16700)    \r\n", ALL_TARGET_COUNT);
-    xil_printf("==================================================\r\n");
+    xil_printf("\r\n============================================================\r\n");
+    xil_printf("  XCZU9EG Closed-Loop SEM Fault Injection Platform (v4.0)\r\n");
+    xil_printf("  Targets: %u bits (LFA frames 23538..23553, EBD + LL)\r\n", ALL_TARGET_COUNT);
+    xil_printf("  CSU_PCAP_CTRL: 0x%08X -> 0x%08X\r\n", pcapBefore, pcapAfter);
+    xil_printf("============================================================\r\n");
 
-    // 2. 初始化硬件 HAL 与 SEM 驱动
     ZynqSemHal hal(XPAR_BRAM_0_BASEADDR);
     SemDevice sem(hal);
 
-    // 3. 配置 FIM 硬件周期参数 (运行 500 拍，默认不触发注错，开启时钟使能)
-    hal.write32(0x14, 500);         // execution_cyc_length
-    hal.write32(0x18, 0xFFFFFFFFU); // inject_cycle (计算期间静默)
-    hal.write32(0x0C, 1);           // inject_enable / dut_clk_en
-    hal.write32(0x10, 0);           // reset_rtl = 0 (释放复位)
-
-    // 4. 等待 SEM 启动自检完成并就绪 (Observation / Idle 模式)
-    xil_printf("[Init] Waiting for SEM Ultra+ to become ready...\r\n");
-    while (!sem.isReady()) {
-        utils::Time::delayMs(20);
+    // 2. Wait for PL SEM + fault_inj_fsm initialization with strict timeout
+    xil_printf("[Init] Waiting for SEM Ultra+ and PL FSM ready...\r\n");
+    if (!sem.waitForInitReady(5000)) {
+        xil_printf("[Init][WARN] Init wait timeout! rawStatus=0x%08X fsm=0x%02X ack=0x%08X\r\n",
+                   sem.readRawStatus(),
+                   static_cast<unsigned>(sem.getFsmState()),
+                   sem.readRawAckResult());
+        xil_printf("[Init] Attempting PL softReset...\r\n");
+        if (!sem.softReset(2000)) {
+            xil_printf("[Init][ERR] PL FSM failed to become ready! rawStatus=0x%08X fsm=0x%02X\r\n",
+                       sem.readRawStatus(),
+                       static_cast<unsigned>(sem.getFsmState()));
+            xil_printf("[DONE] ALL TESTS COMPLETED (ABORTED)\r\n");
+            return -1;
+        }
     }
-    xil_printf("[Init] SEM Ultra+ Ready! Status = %s\r\n", toString(sem.getSemState()));
 
-    // 5. 构造 4-Vector 待测加法器组件与领域评估器
-    MultiVectorAdderDriver dut(XPAR_BRAM_0_BASEADDR);
-    MultiVectorEvaluator evaluator;
+    xil_printf("[Init] Ready! SEM=%s rawStatus=0x%08X fsmState=%u\r\n",
+               toString(sem.getSemState()),
+               sem.readRawStatus(),
+               static_cast<unsigned>(sem.getFsmState()));
 
-    // 6. 构造覆盖加法器真实 36 个物理配置靶点的全量策略
-    TableFarPolicy policy(ALL_TARGETS, ALL_TARGET_COUNT);
+    // 3. Initial 'Q' command sanity checks on EBD frame and LL result frame
+    const uint32_t probeLfas[2] = { 0x05BF20E0U, 0x05BFE0F2U };
+    for (size_t p = 0; p < 2; ++p) {
+        PlTxnResult qRes = sem.queryFrame(probeLfas[p], 1000);
+        xil_printf("[Query %u] LFA=0x%08X ok=%d err=%s preWord=0x%08X preBit=%u dt=%uus\r\n",
+                   static_cast<unsigned>(p),
+                   probeLfas[p],
+                   qRes.ok ? 1 : 0,
+                   toString(qRes.errCode),
+                   qRes.preWord,
+                   qRes.preBit,
+                   qRes.durationUs);
+    }
 
-    // 7. 构造双通道复合上报器 (UART + DDR4 内存遥测)
-    CompositeReporter<MultiVectorMetrics> reporter;
+    // 4. Initialize shared DDR telemetry block
+    volatile SharedTestLog* log = reinterpret_cast<volatile SharedTestLog*>(SHARED_LOG_ADDR);
+    log->magic                = 0x53454D31U;
+    log->status               = 1;
+    log->totalCount           = ALL_TARGET_COUNT;
+    log->completedCount       = 0;
+    log->silentCount          = 0;
+    log->tolerableCount       = 0;
+    log->intolerableCount     = 0;
+    log->systemFailureCount   = 0;
+    log->recoveryFailureCount = 0;
+    log->baselineGolden       = 0x99999999U;
+    log->baselineActual       = 0x99999999U;
 
-    // 8. 构造测试编排总控引擎 (虚拟空 stimulus，由 MultiVectorAdderDriver 内部驱动)
-    uint8_t dummyStim = 0;
-    ByteSpan stimulus(&dummyStim, 1);
+    TestSummary summary{};
 
-    FaultTestOrchestrator<MultiVectorMetrics> orchestrator(
-        sem, dut, policy, evaluator, reporter, stimulus, 1, 10, 50
-    );
+    xil_printf("\r\n-------------------------------------------------------------------------------------------------------------\r\n");
+    xil_printf("| Idx   | Frm   | W:B   | LFA        | Flip | PreWord->PostWord | FC | DUT->Gld          | Effect      | Recov | us    |\r\n");
+    xil_printf("|-------+-------+-------+------------+------+-------------------+----+-------------------+-------------+-------+-------|\r\n");
 
-    // 9. 启动全自动硬件注错逐位筛查
-    xil_printf("[Test] Launching Orchestrator across all %d physical targets...\r\n", ALL_TARGET_COUNT);
-    orchestrator.run();
-    xil_printf("[Test] Full Screening Complete! Telemetry stored at DDR4 0x20000000\r\n");
+    // 5. Run closed-loop fault injection and recovery across all targets
+    for (uint32_t i = 0; i < ALL_TARGET_COUNT; ++i) {
+        const PBlockTarget& tgt = ALL_TARGETS[i];
+        const uint32_t param1 = ((i & 1U) == 0U) ? 0x12345678U : 0xFFFFFFFFU;
+        const uint32_t param2 = ((i & 1U) == 0U) ? 0x87654321U : 0x00000001U;
 
-    // 10. 恢复 SEM 控制器至 Observation 观察模式
-    sem.enterObservation();
-    xil_printf("[Done] SEM restored to Observation mode. Final state = %s\r\n", toString(sem.getSemState()));
+        PlTxnResult inj = sem.injectAndRun(tgt.far, param1, param2, 10, 2000);
 
-    // 10. 保持运行，供硬件回读确认
+        FaultEffect eff = FaultEffect::Silent;
+        int32_t diff = 0;
+        if (!inj.ok || inj.timedOut) {
+            eff = FaultEffect::SystemFailure;
+        } else if (inj.dutMismatch) {
+            diff = static_cast<int32_t>(inj.dutResult - inj.goldenResult);
+            eff = (diff == 1 || diff == -1) ? FaultEffect::Tolerable : FaultEffect::Intolerable;
+        }
+
+        // Recover flipped bit unless injection never flipped any bit
+        bool recovered = true;
+        if (inj.errCode != PlErrCode::NoFlip && inj.errCode != PlErrCode::PsTimeout && !inj.timedOut) {
+            PlTxnResult rec = sem.recoverBit(tgt.far, 2000);
+            recovered = rec.ok;
+            if (!recovered) {
+                xil_printf("[WARN] Recover failed idx=%u LFA=0x%08X err=%s failCnt=%u pre=%u post=%u\r\n",
+                           i + 1, tgt.far, toString(rec.errCode), rec.failCount, rec.preBit, rec.postBit);
+            }
+        }
+
+        uint32_t totalUs = inj.durationUs;
+        summary.record(eff, totalUs, recovered);
+
+        log->completedCount = i + 1;
+        if (i < 512U) {
+            log->entries[i].far        = tgt.far;
+            log->entries[i].expected   = inj.goldenResult;
+            log->entries[i].actual     = inj.dutResult;
+            log->entries[i].diff       = diff;
+            log->entries[i].effect     = static_cast<uint32_t>(eff);
+            log->entries[i].recovered  = recovered ? 1U : 0U;
+            log->entries[i].durationUs = totalUs;
+        }
+        switch (eff) {
+            case FaultEffect::Silent:        log->silentCount++; break;
+            case FaultEffect::Tolerable:     log->tolerableCount++; break;
+            case FaultEffect::Intolerable:   log->intolerableCount++; break;
+            case FaultEffect::SystemFailure: log->systemFailureCount++; break;
+        }
+        if (!recovered) {
+            log->recoveryFailureCount++;
+        }
+
+        xil_printf("| %2u/%2u | %5u | %2u:%-2u | 0x%08X | %u->%u | %08X->%08X | %2u | %08X/%08X | %-11s | %-5s | %5u |\r\n",
+                   i + 1, ALL_TARGET_COUNT,
+                   static_cast<unsigned>(tgt.frame),
+                   static_cast<unsigned>(tgt.word),
+                   static_cast<unsigned>(tgt.bit),
+                   tgt.far,
+                   inj.preBit, inj.postBit,
+                   inj.preWord, inj.postWord,
+                   inj.failCount,
+                   inj.dutResult, inj.goldenResult,
+                   (!inj.ok) ? toString(inj.errCode) : effectToStr(eff),
+                   recovered ? "PASS" : "FAIL",
+                   totalUs);
+    }
+
+    xil_printf("-------------------------------------------------------------------------------------------------------------\r\n");
+    xil_printf("[Summary] Total=%u Silent=%u Tolerable=%u Intolerable=%u SysFail=%u RecovFail=%u TotalUs=%u\r\n",
+               summary.totalInjections,
+               summary.silentInjections,
+               summary.tolerableInjections,
+               summary.intolerableInjections,
+               summary.systemFailureInjections,
+               summary.recoveryFailures,
+               summary.totalDurationUs);
+
+    // 6. Switch SEM back to Observation mode
+    bool obsOk = sem.enterObservation(1000);
+    log->status = 2;
+    xil_printf("[Done] enterObservation=%d SEM=%s rawStatus=0x%08X\r\n",
+               obsOk ? 1 : 0,
+               toString(sem.getSemState()),
+               sem.readRawStatus());
+    xil_printf("[DONE] ALL TESTS COMPLETED\r\n");
+
     while (true) {
         utils::Time::delayMs(1000);
     }

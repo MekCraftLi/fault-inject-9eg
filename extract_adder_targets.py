@@ -2,11 +2,15 @@
 """
 extract_adder_targets.py
 Extracts exact adder configuration targets from top.ll and top.ebd for fault-9eg.
+Accounts for the UltraScale+ EBD 118-word prefix (1 dummy frame + 25 pipeline words).
 """
 
 import os
 import re
-import struct
+
+
+EBD_PREFIX_WORDS = 118
+
 
 def main():
     ll_path = r"C:\Project\ZYNQ_test\fault-9eg\fault-9eg.runs\impl_1\top.ll"
@@ -16,10 +20,13 @@ def main():
 
     # 1. Parse direct adder net bits from top.ll
     adder_bits = []
-    with open(ll_path, "r") as f:
+    with open(ll_path, "r", encoding="utf-8", errors="replace") as f:
         for line in f:
-            if "dut_inst/result[" in line:
-                m = re.search(r"Bit\s+(\d+)\s+0x[0-9a-fA-F]+\s+\d+\s+\w+\s+\d+\s+Block=(SLICE_X\d+Y\d+)\s+Latch=(\w+)\s+Net=dut_inst/result\[(\d+)\]", line)
+            if "Net=dut_inst/result[" in line:
+                m = re.search(
+                    r"Bit\s+(\d+)\s+0x[0-9a-fA-F]+\s+\d+\s+\w+\s+\d+\s+Block=(\S+)\s+Latch=(\S+)\s+Net=dut_inst/result\[(\d+)\]",
+                    line,
+                )
                 if m:
                     bit_idx = int(m.group(1))
                     slice_name = m.group(2)
@@ -37,73 +44,70 @@ def main():
                         "frame": f_idx,
                         "word": w_idx,
                         "bit": b_idx,
-                        "lfa": lfa
+                        "lfa": lfa,
                     })
 
     adder_bits.sort(key=lambda x: x["res_idx"])
-    print(f"Extracted {len(adder_bits)} direct adder result bits from top.ll:")
-    for ab in adder_bits[:5]:
-        print(f"  result[{ab['res_idx']}]: Frame {ab['frame']}, Word {ab['word']}, Bit {ab['bit']} -> LFA 0x{ab['lfa']:08X}")
+    if not adder_bits:
+        raise RuntimeError("No dut_inst/result[*] entries found in top.ll")
 
-    # 2. Extract all essential bits of Frame 16700 from top.ebd
-    target_frame = 16700
-    frame_eb_targets = []
-    with open(ebd_path, "r") as f:
-        wordCnt = 0
+    base_frame = adder_bits[0]["frame"] - 12  # CLE minor=12 for FF latch -> minor 0..15
+    target_words = sorted(set(x["word"] for x in adder_bits))[:2]
+
+    # 2. Load EBD words
+    ebd_words = []
+    with open(ebd_path, "r", encoding="utf-8", errors="replace") as f:
         for line in f:
-            line = line.strip()
-            if len(line) == 32 and all(c in '01' for c in line):
-                f_idx = wordCnt // 93
-                w_idx = wordCnt % 93
-                if f_idx == target_frame:
-                    for b_idx in range(32):
-                        if line[31 - b_idx] == '1':
-                            lfa = (f_idx << 12) | (w_idx << 5) | b_idx
-                            frame_eb_targets.append({
-                                "frame": f_idx,
-                                "word": w_idx,
-                                "bit": b_idx,
-                                "lfa": lfa
-                            })
-                elif f_idx > target_frame:
-                    break
-                wordCnt += 1
+            s = line.strip()
+            if len(s) == 32 and (s[0] == "0" or s[0] == "1"):
+                ebd_words.append(s)
 
-    print(f"Extracted {len(frame_eb_targets)} essential bits in Frame {target_frame} from top.ebd.")
+    # 3. Extract 3 essential bits per minor frame + 16 LL bits
+    targets = []
+    seen = set()
+    for lfa in range(base_frame, base_frame + 16):
+        picked = 0
+        for w in target_words:
+            s = ebd_words[(lfa * 93 + w) + EBD_PREFIX_WORDS]
+            for b in range(32):
+                if s[31 - b] == "1":
+                    far = (lfa << 12) | (w << 5) | b
+                    if far not in seen:
+                        seen.add(far)
+                        targets.append((far, lfa, w, b, f"EBD minor={lfa - base_frame}"))
+                        picked += 1
+                        if picked >= 3:
+                            break
+            if picked >= 3:
+                break
 
-    # 3. Write ebd_table.h for C++
+    for ab in adder_bits[:16]:
+        if ab["lfa"] not in seen:
+            seen.add(ab["lfa"])
+            targets.append((
+                ab["lfa"],
+                ab["frame"],
+                ab["word"],
+                ab["bit"],
+                f"LL result[{ab['res_idx']}] {ab['slice']} {ab['latch']}",
+            ))
+
     with open(header_path, "w", encoding="utf-8") as f:
         f.write("/**\n")
         f.write(" * @file    ebd_table.h\n")
-        f.write(" * @brief   Authentic PBlock Essential Bits Target Table for Adder DUT (fault-9eg)\n")
+        f.write(" * @brief   Authentic PBlock Essential Bits & LL Target Table for Adder DUT (fault-9eg)\n")
         f.write(" */\n\n")
-        f.write("#ifndef EBD_TABLE_H\n")
-        f.write("#define EBD_TABLE_H\n\n")
-        f.write("#include <stdint.h>\n\n")
-        f.write("struct PBlockTarget {\n")
-        f.write("    uint32_t far;   // Linear Frame Address (LFA)\n")
-        f.write("    uint16_t frame;\n")
-        f.write("    uint8_t  word;\n")
-        f.write("    uint8_t  bit;\n")
-        f.write("};\n\n")
+        f.write("#ifndef EBD_TABLE_H\n#define EBD_TABLE_H\n\n#include <stdint.h>\n\n")
+        f.write("struct PBlockTarget {\n    uint32_t far;\n    uint16_t frame;\n    uint8_t  word;\n    uint8_t  bit;\n};\n\n")
+        f.write(f"constexpr uint32_t ALL_TARGET_COUNT = {len(targets)};\n")
+        f.write("static const PBlockTarget ALL_TARGETS[ALL_TARGET_COUNT] = {\n")
+        for i, (far, lfa, w, b, note) in enumerate(targets):
+            comma = "," if i + 1 < len(targets) else ""
+            f.write(f"    {{0x{far:08X}U, {lfa}, {w}, {b}}}{comma} // {note}\n")
+        f.write("};\n\n#endif // EBD_TABLE_H\n")
 
-        # Table 1: Direct Adder 32-bit targets
-        f.write(f"constexpr uint32_t ADDER_NET_TARGET_COUNT = {len(adder_bits)};\n")
-        f.write(f"static const PBlockTarget ADDER_NET_TARGETS[ADDER_NET_TARGET_COUNT] = {{\n")
-        for t in adder_bits:
-            f.write(f"    {{0x{t['lfa']:08X}U, {t['frame']}, {t['word']}, {t['bit']}}}, // result[{t['res_idx']}]\n")
-        f.write("};\n\n")
+    print(f"Generated {len(targets)} targets in {header_path}")
 
-        # Table 2: All 324 essential bits of Frame 16700
-        f.write(f"constexpr uint32_t FRAME_16700_EBD_COUNT = {len(frame_eb_targets)};\n")
-        f.write(f"static const PBlockTarget FRAME_16700_TARGETS[FRAME_16700_EBD_COUNT] = {{\n")
-        for t in frame_eb_targets:
-            f.write(f"    {{0x{t['lfa']:08X}U, {t['frame']}, {t['word']}, {t['bit']}}},\n")
-        f.write("};\n\n")
-
-        f.write("#endif // EBD_TABLE_H\n")
-
-    print(f"Successfully generated {header_path}!")
 
 if __name__ == "__main__":
     main()
