@@ -6,7 +6,22 @@ connect -url tcp:127.0.0.1:3121
 puts "\[INFO\]: Success to connect server"
 after 500
 
-# 2. 烧录 PL 比特流
+# 2. 先初始化 PSU / PLL 并释放 CSU PCAP 锁，确保后续加载 PL 比特流时 SEM 立即可独占 ICAPE3
+puts "\[INFO\]: Initializing PSU & releasing CSU PCAP lock before FPGA config..."
+set psu_init_file [file normalize "./bsp/psu_init.tcl"]
+if {[file exists $psu_init_file]} {
+    targets -set -nocase -filter {name =~ "*PSU*"}
+    source $psu_init_file
+    psu_init
+    catch {mwr 0xFFCA3008 [expr {[mrd -value 0xFFCA3008] & ~1}]}
+    puts "\[SUCCESS\]: PSU initialized and CSU_PCAP_CTRL bit0 cleared!"
+} else {
+    puts "\[ERR\]: No psu_init.tcl found in ./bsp/"
+    exit 1
+}
+after 200
+
+# 3. 烧录 PL 比特流
 puts "\[INFO\]: Programming PL Bitstream..."
 targets -set -nocase -filter {name =~ "*PL*"}
 
@@ -19,24 +34,15 @@ if {[file exists $bit_file]} {
     puts "\[ERR\]: No top.bit found in ./bsp/"
     exit 1
 }
-after 500
+after 300
 
-# 3. 初始化 PSU 与 DDR4 控制器
-puts "\[INFO\]: Initializing PSU & DDR4 via psu_init.tcl..."
-set psu_init_file [file normalize "./bsp/psu_init.tcl"]
-if {[file exists $psu_init_file]} {
-    targets -set -nocase -filter {name =~ "*PSU*"}
-    source $psu_init_file
-    psu_init
-    psu_post_config
-    psu_ps_pl_isolation_removal
-    psu_ps_pl_reset_config
-    catch {mwr 0xFFCA3008 [expr {[mrd -value 0xFFCA3008] & ~1}]}
-    puts "\[SUCCESS\]: PSU & DDR4 initialized successfully, ICAPE3 released to PL!"
-} else {
-    puts "\[WARN\]: No psu_init.tcl found in ./bsp/"
-}
-after 500
+# 4. 完成 PSU Post-Config、PS-PL 隔离解除与复位释放
+targets -set -nocase -filter {name =~ "*PSU*"}
+psu_post_config
+psu_ps_pl_isolation_removal
+psu_ps_pl_reset_config
+catch {mwr 0xFFCA3008 [expr {[mrd -value 0xFFCA3008] & ~1}]}
+after 300
 
 # 4. 选择 Cortex-A53 #0 并释放复位
 puts "\[INFO\]: Halting and resetting Cortex-A53 #0..."

@@ -47,6 +47,8 @@ module sem_query_ctrl #(
     reg [ 7:0] prev_char;
     reg        echo_seen_q;
     reg        bit_captured;
+    reg        rx_drain_cr;
+    reg        hex_seen;
     reg [31:0] timeout_cnt;
 
     wire        has_new_req = (i_req_toggle != o_ack_toggle);
@@ -128,6 +130,8 @@ module sem_query_ctrl #(
             prev_char     <= 8'd0;
             echo_seen_q   <= 1'b0;
             bit_captured  <= 1'b0;
+            rx_drain_cr   <= 1'b0;
+            hex_seen      <= 1'b0;
             timeout_cnt   <= 32'd0;
             o_ack_toggle  <= 1'b0;
             o_word_data   <= 32'd0;
@@ -139,6 +143,8 @@ module sem_query_ctrl #(
             case (state)
                 Q_IDLE: begin
                     o_mon_rxempty <= 1'b1;
+                    rx_drain_cr   <= 1'b0;
+                    hex_seen      <= 1'b0;
                     timeout_cnt   <= 32'd0;
                     if (has_new_req) begin
                         lfa_latched   <= i_lfa;
@@ -148,6 +154,8 @@ module sem_query_ctrl #(
                         prev_char     <= 8'd0;
                         echo_seen_q   <= 1'b0;
                         bit_captured  <= 1'b0;
+                        rx_drain_cr   <= 1'b0;
+                        hex_seen      <= 1'b0;
                         o_timeout     <= 1'b0;
                         // FWFT: 提前摆好第 0 字节 'Q' 并拉低 empty
                         o_mon_rxdata  <= 8'h51;
@@ -164,9 +172,13 @@ module sem_query_ctrl #(
 
                     if (i_mon_rxread && !o_mon_rxempty) begin
                         timeout_cnt <= 32'd0;
-                        if (tx_idx == 4'd13) begin
-                            // 第 14 字节 '\r' 已被 SEM 取走
-                            o_mon_rxempty <= 1'b1;
+                        if (tx_idx >= 4'd12) begin
+                            // 实测 UltraScale+ SEM 收到第 11 位 Hex (tx_idx==12) 即立即回显 \r 并开始吐出 93 行数据；
+                            // 同时将第 14 字节 '\r' 挂在 rxdata 上待其返回 I> 后取走，不阻塞进入 Q_WAIT_ECHO
+                            tx_idx        <= 4'd13;
+                            o_mon_rxdata  <= 8'h0D;
+                            o_mon_rxempty <= 1'b0;
+                            rx_drain_cr   <= 1'b1;
                             state         <= Q_WAIT_ECHO;
                         end else begin
                             tx_idx       <= tx_idx + 4'd1;
@@ -174,6 +186,7 @@ module sem_query_ctrl #(
                         end
                     end else if (timeout_cnt >= TIMEOUT_CYCLES) begin
                         o_mon_rxempty <= 1'b1;
+                        rx_drain_cr   <= 1'b0;
                         o_timeout     <= 1'b1;
                         o_ack_toggle  <= i_req_toggle;
                         state         <= Q_IDLE;
@@ -183,60 +196,93 @@ module sem_query_ctrl #(
                 end
 
                 Q_WAIT_ECHO: begin
-                    // 确认看到 'Q' 的回显后，再等待回显行末尾 '\n' (0x0A)，防止误吞旧响应的 '\n'
+                    if (rx_drain_cr && !o_mon_rxempty && i_mon_rxread) begin
+                        o_mon_rxempty <= 1'b1;
+                        rx_drain_cr   <= 1'b0;
+                    end
+
+                    // 确认看到 'Q' 的回显后，兼容真实 SEM 的 '\r' (0x0D) 与仿真测试台的 '\n' (0x0A)
                     if (i_mon_txwrite) begin
                         timeout_cnt <= 32'd0;
                         if (i_mon_txdata == 8'h51) begin
                             echo_seen_q <= 1'b1;
-                        end else if (echo_seen_q && (i_mon_txdata == 8'h0A)) begin
+                        end else if (echo_seen_q && (i_mon_txdata == 8'h0D || i_mon_txdata == 8'h0A)) begin
                             word_cnt   <= 7'd0;
                             word_shift <= 32'd0;
                             prev_char  <= 8'd0;
+                            hex_seen   <= 1'b0;
                             state      <= Q_RECV_DATA;
                         end
                     end else if (timeout_cnt >= TIMEOUT_CYCLES) begin
-                        o_timeout    <= 1'b1;
-                        o_ack_toggle <= i_req_toggle;
-                        state        <= Q_IDLE;
+                        o_mon_rxempty <= 1'b1;
+                        rx_drain_cr   <= 1'b0;
+                        o_timeout     <= 1'b1;
+                        o_ack_toggle  <= i_req_toggle;
+                        state         <= Q_IDLE;
                     end else begin
                         timeout_cnt <= timeout_cnt + 32'd1;
                     end
                 end
 
                 Q_RECV_DATA: begin
+                    if (rx_drain_cr && !o_mon_rxempty && i_mon_rxread) begin
+                        o_mon_rxempty <= 1'b1;
+                        rx_drain_cr   <= 1'b0;
+                    end
+
                     if (i_mon_txwrite) begin
                         timeout_cnt <= 32'd0;
                         prev_char   <= i_mon_txdata;
 
                         // 检测到结尾提示符 "I>" 表示 93 行全部输出完毕
                         if (prev_char == 8'h49 && i_mon_txdata == 8'h3E) begin
-                            state <= Q_DONE;
-                        end else if (i_mon_txdata == 8'h0A) begin
-                            if (word_cnt == target_word) begin
-                                o_word_data  <= word_shift;
-                                o_bit_val    <= word_shift[target_bit];
-                                bit_captured <= 1'b1;
+                            timeout_cnt <= 32'd0;
+                            state       <= Q_DONE;
+                        end else if (i_mon_txdata == 8'h0D || i_mon_txdata == 8'h0A) begin
+                            // 仅当本行确实收到 Hex 字符时才算作一个 32-bit word，兼容单 \r 和 \r\n
+                            if (hex_seen) begin
+                                if (word_cnt == target_word) begin
+                                    o_word_data  <= word_shift;
+                                    o_bit_val    <= word_shift[target_bit];
+                                    bit_captured <= 1'b1;
+                                end
+                                word_cnt   <= word_cnt + 7'd1;
+                                word_shift <= 32'd0;
+                                hex_seen   <= 1'b0;
                             end
-                            word_cnt   <= word_cnt + 7'd1;
-                            word_shift <= 32'd0;
                         end else if (is_hex_ascii(i_mon_txdata)) begin
                             word_shift <= {word_shift[27:0], ascii_to_nib(i_mon_txdata)};
+                            hex_seen   <= 1'b1;
                         end
                     end else if (timeout_cnt >= TIMEOUT_CYCLES) begin
-                        o_timeout    <= 1'b1;
-                        o_ack_toggle <= i_req_toggle;
-                        state        <= Q_IDLE;
+                        o_mon_rxempty <= 1'b1;
+                        rx_drain_cr   <= 1'b0;
+                        o_timeout     <= 1'b1;
+                        o_ack_toggle  <= i_req_toggle;
+                        state         <= Q_IDLE;
                     end else begin
                         timeout_cnt <= timeout_cnt + 32'd1;
                     end
                 end
 
                 Q_DONE: begin
-                    if (!bit_captured) begin
-                        o_timeout <= 1'b1; // 未成功捕获目标 word，置异常标志
+                    if (rx_drain_cr && !o_mon_rxempty && i_mon_rxread) begin
+                        o_mon_rxempty <= 1'b1;
+                        rx_drain_cr   <= 1'b0;
                     end
-                    o_ack_toggle <= i_req_toggle;
-                    state        <= Q_IDLE;
+
+                    // 若第 14 字节 '\r' 已取走 (或等待超过 10us 自动放弃) 则结束本轮 Q 查询
+                    if (!rx_drain_cr || i_mon_rxread || (timeout_cnt >= 32'd1000)) begin
+                        o_mon_rxempty <= 1'b1;
+                        rx_drain_cr   <= 1'b0;
+                        if (!bit_captured) begin
+                            o_timeout <= 1'b1; // 未成功捕获目标 word，置异常标志
+                        end
+                        o_ack_toggle <= i_req_toggle;
+                        state        <= Q_IDLE;
+                    end else begin
+                        timeout_cnt <= timeout_cnt + 32'd1;
+                    end
                 end
 
                 default: begin
