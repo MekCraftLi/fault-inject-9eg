@@ -66,7 +66,7 @@ int main() {
 
     xil_printf("\r\n============================================================\r\n");
     xil_printf("  XCZU9EG Closed-Loop SEM Fault Injection Platform (v4.0)\r\n");
-    xil_printf("  Targets: %u bits (LFA frames 23538..23553, EBD + LL)\r\n", ALL_TARGET_COUNT);
+    xil_printf("  Targets: %u bits (EBD + LL extracted from top.ll/top.ebd)\r\n", ALL_TARGET_COUNT);
     xil_printf("  CSU_PCAP_CTRL: 0x%08X -> 0x%08X\r\n", pcapBefore, pcapAfter);
     xil_printf("============================================================\r\n");
 
@@ -95,8 +95,8 @@ int main() {
                sem.readRawStatus(),
                static_cast<unsigned>(sem.getFsmState()));
 
-    // 3. Initial 'Q' command sanity checks on EBD frame and LL result frame
-    const uint32_t probeLfas[2] = { 0x05BF20E0U, 0x05BFE0F2U };
+    // 3. Initial 'Q' command sanity checks on EBD target[0] and LL result[0] target[48]
+    const uint32_t probeLfas[2] = { ALL_TARGETS[0].far, ALL_TARGETS[ALL_TARGET_COUNT > 48U ? 48U : 0U].far };
     for (size_t p = 0; p < 2; ++p) {
         PlTxnResult qRes = sem.queryFrame(probeLfas[p], 1000);
         xil_printf("[Query %u] LFA=0x%08X ok=%d err=%s preWord=0x%08X preBit=%u dt=%uus\r\n",

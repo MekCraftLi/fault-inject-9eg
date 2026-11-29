@@ -1,8 +1,6 @@
 /**
  * @file    ebd_table.h
  * @brief   Authentic PBlock Essential Bits & LL Target Table for Adder DUT (fault-9eg)
- *          Extracted from impl_1/top.ll & impl_1/top.ebd (dut_inst: SLICE_X42Y185..188, LFA 23538..23553)
- *          EBD prefix offset = 118 words (1 dummy frame + 25 pipeline words).
  */
 
 #ifndef EBD_TABLE_H
@@ -11,7 +9,7 @@
 #include <stdint.h>
 
 struct PBlockTarget {
-    uint32_t far;   // Linear Frame Address (LFA)
+    uint32_t far;
     uint16_t frame;
     uint8_t  word;
     uint8_t  bit;
@@ -19,70 +17,70 @@ struct PBlockTarget {
 
 constexpr uint32_t ALL_TARGET_COUNT = 64;
 static const PBlockTarget ALL_TARGETS[ALL_TARGET_COUNT] = {
-    {0x05BF20E0U, 23538, 7, 0}, // EBD minor=0
-    {0x05BF20E1U, 23538, 7, 1}, // EBD minor=0
-    {0x05BF20E2U, 23538, 7, 2}, // EBD minor=0
-    {0x05BF30E0U, 23539, 7, 0}, // EBD minor=1
-    {0x05BF30E1U, 23539, 7, 1}, // EBD minor=1
-    {0x05BF30E2U, 23539, 7, 2}, // EBD minor=1
-    {0x05BF40E0U, 23540, 7, 0}, // EBD minor=2
-    {0x05BF40E1U, 23540, 7, 1}, // EBD minor=2
-    {0x05BF40E2U, 23540, 7, 2}, // EBD minor=2
-    {0x05BF50E0U, 23541, 7, 0}, // EBD minor=3
-    {0x05BF50E1U, 23541, 7, 1}, // EBD minor=3
-    {0x05BF50E2U, 23541, 7, 2}, // EBD minor=3
-    {0x05BF60E0U, 23542, 7, 0}, // EBD minor=4
-    {0x05BF60E1U, 23542, 7, 1}, // EBD minor=4
-    {0x05BF60E2U, 23542, 7, 2}, // EBD minor=4
-    {0x05BF70E0U, 23543, 7, 0}, // EBD minor=5
-    {0x05BF70E1U, 23543, 7, 1}, // EBD minor=5
-    {0x05BF70E2U, 23543, 7, 2}, // EBD minor=5
-    {0x05BF80E0U, 23544, 7, 0}, // EBD minor=6
-    {0x05BF80E1U, 23544, 7, 1}, // EBD minor=6
-    {0x05BF80E2U, 23544, 7, 2}, // EBD minor=6
-    {0x05BF90E0U, 23545, 7, 0}, // EBD minor=7
-    {0x05BF90E1U, 23545, 7, 1}, // EBD minor=7
-    {0x05BF90E2U, 23545, 7, 2}, // EBD minor=7
-    {0x05BFA0E0U, 23546, 7, 0}, // EBD minor=8
-    {0x05BFA0E1U, 23546, 7, 1}, // EBD minor=8
-    {0x05BFA0E2U, 23546, 7, 2}, // EBD minor=8
-    {0x05BFB0E0U, 23547, 7, 0}, // EBD minor=9
-    {0x05BFB0E1U, 23547, 7, 1}, // EBD minor=9
-    {0x05BFB0E2U, 23547, 7, 2}, // EBD minor=9
-    {0x05BFC0E0U, 23548, 7, 0}, // EBD minor=10
-    {0x05BFC0E1U, 23548, 7, 1}, // EBD minor=10
-    {0x05BFC0E2U, 23548, 7, 2}, // EBD minor=10
-    {0x05BFD0E0U, 23549, 7, 0}, // EBD minor=11
-    {0x05BFD0E1U, 23549, 7, 1}, // EBD minor=11
-    {0x05BFD0E2U, 23549, 7, 2}, // EBD minor=11
-    {0x05BFE0E0U, 23550, 7, 0}, // EBD minor=12
-    {0x05BFE0E2U, 23550, 7, 2}, // EBD minor=12
-    {0x05BFE0E3U, 23550, 7, 3}, // EBD minor=12
-    {0x05BFF0E0U, 23551, 7, 0}, // EBD minor=13
-    {0x05BFF0E1U, 23551, 7, 1}, // EBD minor=13
-    {0x05BFF0E2U, 23551, 7, 2}, // EBD minor=13
-    {0x05C000E0U, 23552, 7, 0}, // EBD minor=14
-    {0x05C000E1U, 23552, 7, 1}, // EBD minor=14
-    {0x05C000E2U, 23552, 7, 2}, // EBD minor=14
-    {0x05C010E0U, 23553, 7, 0}, // EBD minor=15
-    {0x05C010E1U, 23553, 7, 1}, // EBD minor=15
-    {0x05C010E2U, 23553, 7, 2}, // EBD minor=15
-    {0x05BFE0F2U, 23550, 7, 18}, // LL result[0] SLICE_X42Y185 AQ
-    {0x05BFE0F4U, 23550, 7, 20}, // LL result[1] SLICE_X42Y185 BQ
-    {0x05BFE0F8U, 23550, 7, 24}, // LL result[2] SLICE_X42Y185 CQ
-    {0x05BFE0FAU, 23550, 7, 26}, // LL result[3] SLICE_X42Y185 DQ
-    {0x05BFE10AU, 23550, 8, 10}, // LL result[4] SLICE_X42Y185 EQ
-    {0x05BFE10CU, 23550, 8, 12}, // LL result[5] SLICE_X42Y185 FQ
-    {0x05BFE110U, 23550, 8, 16}, // LL result[6] SLICE_X42Y185 GQ
-    {0x05BFE112U, 23550, 8, 18}, // LL result[7] SLICE_X42Y185 HQ
-    {0x05BFE122U, 23550, 9, 2}, // LL result[8] SLICE_X42Y186 AQ
-    {0x05BFE124U, 23550, 9, 4}, // LL result[9] SLICE_X42Y186 BQ
-    {0x05BFE128U, 23550, 9, 8}, // LL result[10] SLICE_X42Y186 CQ
-    {0x05BFE12AU, 23550, 9, 10}, // LL result[11] SLICE_X42Y186 DQ
-    {0x05BFE13AU, 23550, 9, 26}, // LL result[12] SLICE_X42Y186 EQ
-    {0x05BFE13CU, 23550, 9, 28}, // LL result[13] SLICE_X42Y186 FQ
-    {0x05BFE140U, 23550, 10, 0}, // LL result[14] SLICE_X42Y186 GQ
-    {0x05BFE142U, 23550, 10, 2} // LL result[15] SLICE_X42Y186 HQ
+    {0x04342690U, 17218, 52, 16}, // EBD minor=0
+    {0x04342691U, 17218, 52, 17}, // EBD minor=0
+    {0x04342692U, 17218, 52, 18}, // EBD minor=0
+    {0x04343690U, 17219, 52, 16}, // EBD minor=1
+    {0x04343691U, 17219, 52, 17}, // EBD minor=1
+    {0x04343692U, 17219, 52, 18}, // EBD minor=1
+    {0x04344690U, 17220, 52, 16}, // EBD minor=2
+    {0x04344691U, 17220, 52, 17}, // EBD minor=2
+    {0x04344692U, 17220, 52, 18}, // EBD minor=2
+    {0x04345690U, 17221, 52, 16}, // EBD minor=3
+    {0x04345691U, 17221, 52, 17}, // EBD minor=3
+    {0x04345692U, 17221, 52, 18}, // EBD minor=3
+    {0x04346690U, 17222, 52, 16}, // EBD minor=4
+    {0x04346691U, 17222, 52, 17}, // EBD minor=4
+    {0x04346692U, 17222, 52, 18}, // EBD minor=4
+    {0x04347690U, 17223, 52, 16}, // EBD minor=5
+    {0x04347691U, 17223, 52, 17}, // EBD minor=5
+    {0x04347692U, 17223, 52, 18}, // EBD minor=5
+    {0x04348690U, 17224, 52, 16}, // EBD minor=6
+    {0x04348691U, 17224, 52, 17}, // EBD minor=6
+    {0x04348692U, 17224, 52, 18}, // EBD minor=6
+    {0x04349690U, 17225, 52, 16}, // EBD minor=7
+    {0x04349691U, 17225, 52, 17}, // EBD minor=7
+    {0x04349692U, 17225, 52, 18}, // EBD minor=7
+    {0x0434A690U, 17226, 52, 16}, // EBD minor=8
+    {0x0434A691U, 17226, 52, 17}, // EBD minor=8
+    {0x0434A692U, 17226, 52, 18}, // EBD minor=8
+    {0x0434B690U, 17227, 52, 16}, // EBD minor=9
+    {0x0434B691U, 17227, 52, 17}, // EBD minor=9
+    {0x0434B692U, 17227, 52, 18}, // EBD minor=9
+    {0x0434C690U, 17228, 52, 16}, // EBD minor=10
+    {0x0434C691U, 17228, 52, 17}, // EBD minor=10
+    {0x0434C692U, 17228, 52, 18}, // EBD minor=10
+    {0x0434D690U, 17229, 52, 16}, // EBD minor=11
+    {0x0434D691U, 17229, 52, 17}, // EBD minor=11
+    {0x0434D692U, 17229, 52, 18}, // EBD minor=11
+    {0x0434E680U, 17230, 52, 0}, // EBD minor=12
+    {0x0434E682U, 17230, 52, 2}, // EBD minor=12
+    {0x0434E683U, 17230, 52, 3}, // EBD minor=12
+    {0x0434F680U, 17231, 52, 0}, // EBD minor=13
+    {0x0434F681U, 17231, 52, 1}, // EBD minor=13
+    {0x0434F682U, 17231, 52, 2}, // EBD minor=13
+    {0x04350680U, 17232, 52, 0}, // EBD minor=14
+    {0x04350681U, 17232, 52, 1}, // EBD minor=14
+    {0x04350682U, 17232, 52, 2}, // EBD minor=14
+    {0x04351680U, 17233, 52, 0}, // EBD minor=15
+    {0x04351681U, 17233, 52, 1}, // EBD minor=15
+    {0x04351682U, 17233, 52, 2}, // EBD minor=15
+    {0x0434E692U, 17230, 52, 18}, // LL result[0] SLICE_X50Y153 AQ
+    {0x0434E694U, 17230, 52, 20}, // LL result[1] SLICE_X50Y153 BQ
+    {0x0434E698U, 17230, 52, 24}, // LL result[2] SLICE_X50Y153 CQ
+    {0x0434E69AU, 17230, 52, 26}, // LL result[3] SLICE_X50Y153 DQ
+    {0x0434E6AAU, 17230, 53, 10}, // LL result[4] SLICE_X50Y153 EQ
+    {0x0434E6ACU, 17230, 53, 12}, // LL result[5] SLICE_X50Y153 FQ
+    {0x0434E6B0U, 17230, 53, 16}, // LL result[6] SLICE_X50Y153 GQ
+    {0x0434E6B2U, 17230, 53, 18}, // LL result[7] SLICE_X50Y153 HQ
+    {0x0434E6C2U, 17230, 54, 2}, // LL result[8] SLICE_X50Y154 AQ
+    {0x0434E6C4U, 17230, 54, 4}, // LL result[9] SLICE_X50Y154 BQ
+    {0x0434E6C8U, 17230, 54, 8}, // LL result[10] SLICE_X50Y154 CQ
+    {0x0434E6CAU, 17230, 54, 10}, // LL result[11] SLICE_X50Y154 DQ
+    {0x0434E6DAU, 17230, 54, 26}, // LL result[12] SLICE_X50Y154 EQ
+    {0x0434E6DCU, 17230, 54, 28}, // LL result[13] SLICE_X50Y154 FQ
+    {0x0434E6E0U, 17230, 55, 0}, // LL result[14] SLICE_X50Y154 GQ
+    {0x0434E6E2U, 17230, 55, 2} // LL result[15] SLICE_X50Y154 HQ
 };
 
 #endif // EBD_TABLE_H
