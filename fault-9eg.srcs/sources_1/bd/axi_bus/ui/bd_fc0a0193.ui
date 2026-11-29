@@ -1,0 +1,26 @@
+{
+   "ActiveEmotionalView":"Default View",
+   "Default View_ScaleFactor":"0.914286",
+   "Default View_TopLeft":"-597,-110",
+   "ExpandedHierarchyInLayout":"",
+   "PinnedBlocks":"/zynq_ultra_ps_e_0|/axi_bram_ctrl_0|/proc_sys_reset_0|",
+   "PinnedPorts":"pl_clk|pl_rst|BRAM_PORTA_0|",
+   "guistr":"# # String gsaved with Nlview 7.0r6  2020-01-29 bk=1.5227 VDI=41 GEI=36 GUI=JA:10.0 non-TLS
+#  -string -flagsOSRD
+preplace port BRAM_PORTA_0 -pg 1 -lvl 2 -x 690 -y 500 -defaultsOSRD
+preplace port port-id_pl_clk -pg 1 -lvl 2 -x 690 -y 300 -defaultsOSRD
+preplace portBus pl_rst -pg 1 -lvl 2 -x 690 -y 100 -defaultsOSRD
+preplace inst zynq_ultra_ps_e_0 -pg 1 -lvl 1 -x 330 -y 200 -defaultsOSRD
+preplace inst axi_bram_ctrl_0 -pg 1 -lvl 1 -x 330 -y 500 -defaultsOSRD
+preplace inst proc_sys_reset_0 -pg 1 -lvl 1 -x 330 -y 0 -defaultsOSRD
+preplace netloc proc_sys_reset_0_peripheral_aresetn 1 0 2 0 -100 630
+preplace netloc proc_sys_reset_0_peripheral_reset 1 1 1 640 0n
+preplace netloc zynq_ultra_ps_e_0_pl_clk0 1 0 2 10 300 640
+preplace netloc zynq_ultra_ps_e_0_pl_resetn0 1 0 2 20 290 630
+preplace netloc axi_bram_ctrl_0_BRAM_PORTA 1 1 1 N 500
+preplace netloc zynq_ultra_ps_e_0_M_AXI_HPM0_LPD 1 0 2 30 110 630
+levelinfo -pg 1 -20 330 690
+pagesize -pg 1 -db -bbox -sgen -20 -110 860 1550
+"
+}
+0

@@ -1,0 +1,88 @@
+# ============================================================
+# fault-9eg  ZYNQ UltraScale+ / SEM 故障注入工程
+# ============================================================
+
+# ---------- Vivado 工程生成目录（可由 .xpr 重新生成） ----------
+# 这些目录体积很大（.runs/.gen 约 400MB），不要纳入版本控制
+.Xil/
+*.cache/
+*.gen/
+*.hw/
+*.ip_user_files/
+*.runs/
+*.sim/
+
+# ---------- Vivado 日志 / 会话 / 临时文件 ----------
+*.jou
+*.log
+*.str
+vivado_*.backup.*
+
+# ---------- Vivado 工程内部生成物 ----------
+# Sigasi 索引（Vivado 内置编辑器生成）
+.sigasi/
+project.sigasi
+# 综合导入的网表与 DCP
+fault-9eg.srcs/utils_1/imports/
+
+# ============================================================
+# fault-test-ps （CMake + Ninja 裸机 C++ 工程）
+# ============================================================
+
+# CMake / CLion 构建目录
+cmake-build-*/
+build/
+
+# 编译产物
+*.elf
+*.o
+*.obj
+*.d
+*.map
+
+# BSP 生成内容（由 generate_standalone_bsp.tcl 重新生成）
+# 保留：generate_standalone_bsp.*、lscript.ld、frameRange.txt、ebd.bin
+fault-test-ps/bsp/standalone_bsp/
+fault-test-ps/bsp/psu_init.c
+fault-test-ps/bsp/psu_init.h
+fault-test-ps/bsp/psu_init_gpl.c
+fault-test-ps/bsp/psu_init_gpl.h
+fault-test-ps/bsp/psu_init.html
+fault-test-ps/bsp/psu_init.tcl
+
+# 硬件导出物 / 比特流 / SEM 扫描中间文件（体积大且可重新生成）
+# 注意：项目根目录的 top.xsa 是手工维护的硬件平台输入，需保留
+fault-test-ps/bsp/top.xsa
+fault-test-ps/bsp/top.bit
+fault-test-ps/bsp/top.ebc
+fault-test-ps/bsp/top.ebd
+fault-test-ps/bsp/top.ll
+fault-test-ps/bsp/application.elf
+
+# ============================================================
+# 运行输出 / 日志
+# ============================================================
+hardware_uart_log.txt
+*.csv
+*.vcd
+*.wdb
+*.pb
+
+# ============================================================
+# Python
+# ============================================================
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# ============================================================
+# 编辑器 / 操作系统
+# ============================================================
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+desktop.ini

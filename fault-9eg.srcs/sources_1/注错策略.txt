@@ -1,0 +1,25 @@
+1. 等待status_initialization的下降沿之后通知系统，并且status_initialization为低的时候运行
+2. 进入IDLE状态
+	i. 在status_observation ==1 && command_busy==0的条件下
+	ii. 发送E0，并让command_strobe维持一个周期的高电平
+	iii. 等待command_busy==0并且确认status全部为0
+3. 注错之前提前采样结果
+4. 注错的时候要求initialization, observation, command_busy全部为0，发送C0并让command_strobe维持一个周期的高电平
+	等待status_injection的下降沿，并且command_busy落回0
+
+5. 注错之后回读
+	
+6. 运行DUT之前，确保SEM在IDLE状态
+7. 注错之后将比特翻转回来
+
+
+1.系统启动，加载注错比特序列，轮询等待SEM初始化完成
+2.PS向寄存器写入指令和地址，翻转寄存器表示执行，轮询检查PL返回
+3.PL检测到翻转发现指令是E0，同时observation==1, command_busy==0，发送E0到SEM，并给出一个周期的command_strobe启动SEM
+4.PL检测到command_busy从0到1再到0，并且status全部是0，通过寄存器向PS表示指令完成，PS与PL握手表示接收，此时SEM状态确认为IDLE
+开始注错循环
+5.PS发送注错命令与地址给PL，然后翻转寄存器表示执行
+8.PL侧检测到翻转，首先读取该配置比特，拉高strobe一个周期，然后等待busy的上升下降，检测heartbeat的周期数量是否是1
+9.正式开始进行注错，第一次先控制SEM对配置比特进行翻转，发送指令和strobe之后等待busy和heartbeat，完成之后重新进行读取，认为成功翻转，并再次确认是IDLE状态
+10.DUT与golden同时开始进行计算，等到golden和DUT都计算完成之后，通知CPU。
+11.CPU完成结果分析
