@@ -25,7 +25,12 @@ module sem_query_ctrl #(
     output wire        o_mon_txfull,
     output reg  [ 7:0] o_mon_rxdata,
     input  wire        i_mon_rxread,
-    output reg         o_mon_rxempty
+    output reg         o_mon_rxempty,
+
+    // 供 ILA 在线抓波调试观测
+    output wire [ 2:0] o_dbg_state,
+    output wire [ 6:0] o_dbg_word_cnt,
+    output wire        o_dbg_echo_seen
 );
 
     localparam Q_IDLE      = 3'd0;
@@ -48,6 +53,10 @@ module sem_query_ctrl #(
     wire [43:0] cmd44       = {12'hC00, lfa_latched};
     wire [ 6:0] target_word = lfa_latched[11:5];
     wire [ 4:0] target_bit  = lfa_latched[4:0];
+
+    assign o_dbg_state     = state;
+    assign o_dbg_word_cnt  = word_cnt;
+    assign o_dbg_echo_seen = echo_seen_q;
 
     // 全速接收，绝不反压阻塞 SEM
     assign o_mon_txfull = 1'b0;

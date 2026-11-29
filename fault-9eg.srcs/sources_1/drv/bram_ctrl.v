@@ -88,58 +88,65 @@ module bram_ctrl (
                 registers[i] <= 32'H0000_0000;
             end
             data_out_reg <= 32'H0000_0000;
-        end else if (en == 1'b1 && we == 4'HF) begin
-            /* 寄存器写入逻辑 */
-            case (addr)
-                13'H0000: registers[SEM_COMMAND_ADDR] <= data_in;
-                13'H0004: registers[SEM_COMMAND_TYPE] <= data_in;
-                13'H0008: ;  // SEM状态只读
-                13'H000C: registers[PS_REG_TOGGLE]    <= data_in;
-                13'H0010: ;  // PL状态只读
-                13'H0014: ;  // PL侧应答只读
-                13'H0018: registers[PS_SOFT_RESET]    <= data_in;
-                13'H0024: registers[DUT_PARAM1]       <= data_in;
-                13'H0028: registers[DUT_PARAM2]       <= data_in;
-                13'H002C: registers[DUT_EXEC_CYCLES]  <= data_in;
-                default:  ;
-            endcase
-        end else if (en == 1'b1 && we == 4'H0) begin
-            /* 寄存器读出逻辑 */
-            case (addr)
-                13'H0000: data_out_reg <= registers[SEM_COMMAND_ADDR];
-                13'H0004: data_out_reg <= registers[SEM_COMMAND_TYPE];
-                13'H0008:
-                data_out_reg <= {
-                    27'b0,
-                    sem_status_initialization,
-                    sem_status_observation,
-                    sem_status_injection,
-                    sem_status_classification,
-                    sem_init_done
-                };
-                13'H000C: data_out_reg <= registers[PS_REG_TOGGLE];
-                13'H0010: data_out_reg <= {28'b0, fsm_status};
-                13'H0014:
-                data_out_reg <= {
-                    21'b0,
-                    dut_mismatch,
-                    qry_fail_count,
-                    qry_post_bit,
-                    qry_pre_bit,
-                    fsm_err_code,
-                    fsm_ack
-                };
-                13'H0018: data_out_reg <= registers[PS_SOFT_RESET];
-                13'H001C: data_out_reg <= qry_pre_word;
-                13'H0020: data_out_reg <= qry_post_word;
-                13'H0024: data_out_reg <= registers[DUT_PARAM1];
-                13'H0028: data_out_reg <= registers[DUT_PARAM2];
-                13'H002C: data_out_reg <= registers[DUT_EXEC_CYCLES];
-                13'H0030: data_out_reg <= dut_result;
-                13'H0034: data_out_reg <= golden_result;
-                13'H0038: data_out_reg <= {28'b0, qry_fail_count};
-                default:  data_out_reg <= 32'H0000_0000;
-            endcase
+        end else begin
+            if (en == 1'b1 && we == 4'HF) begin
+                /* 寄存器写入逻辑 */
+                case (addr)
+                    13'H0000: registers[SEM_COMMAND_ADDR] <= data_in;
+                    13'H0004: registers[SEM_COMMAND_TYPE] <= data_in;
+                    13'H0008: ;  // SEM状态只读
+                    13'H000C: registers[PS_REG_TOGGLE]    <= data_in;
+                    13'H0010: ;  // PL状态只读
+                    13'H0014: ;  // PL侧应答只读
+                    13'H0018: registers[PS_SOFT_RESET]    <= data_in;
+                    13'H0024: registers[DUT_PARAM1]       <= data_in;
+                    13'H0028: registers[DUT_PARAM2]       <= data_in;
+                    13'H002C: registers[DUT_EXEC_CYCLES]  <= data_in;
+                    default:  ;
+                endcase
+            end else if (en == 1'b1 && we == 4'H0) begin
+                /* 寄存器读出逻辑 */
+                case (addr)
+                    13'H0000: data_out_reg <= registers[SEM_COMMAND_ADDR];
+                    13'H0004: data_out_reg <= registers[SEM_COMMAND_TYPE];
+                    13'H0008:
+                    data_out_reg <= {
+                        27'b0,
+                        sem_status_initialization,
+                        sem_status_observation,
+                        sem_status_injection,
+                        sem_status_classification,
+                        sem_init_done
+                    };
+                    13'H000C: data_out_reg <= registers[PS_REG_TOGGLE];
+                    13'H0010: data_out_reg <= {28'b0, fsm_status};
+                    13'H0014:
+                    data_out_reg <= {
+                        21'b0,
+                        dut_mismatch,
+                        qry_fail_count,
+                        qry_post_bit,
+                        qry_pre_bit,
+                        fsm_err_code,
+                        fsm_ack
+                    };
+                    13'H0018: data_out_reg <= registers[PS_SOFT_RESET];
+                    13'H001C: data_out_reg <= qry_pre_word;
+                    13'H0020: data_out_reg <= qry_post_word;
+                    13'H0024: data_out_reg <= registers[DUT_PARAM1];
+                    13'H0028: data_out_reg <= registers[DUT_PARAM2];
+                    13'H002C: data_out_reg <= registers[DUT_EXEC_CYCLES];
+                    13'H0030: data_out_reg <= dut_result;
+                    13'H0034: data_out_reg <= golden_result;
+                    13'H0038: data_out_reg <= {28'b0, qry_fail_count};
+                    default:  data_out_reg <= 32'H0000_0000;
+                endcase
+            end
+
+            // 软复位期间同步清零 PS_REG_TOGGLE，避免释放后因与 PL ack 不一致而误重触发
+            if (soft_reset) begin
+                registers[PS_REG_TOGGLE] <= 32'H0000_0000;
+            end
         end
     end
 

@@ -134,9 +134,12 @@ module tb_fault_inj_system;
         .MAX_FAIL_LIMIT(4'd10)
     ) u_fsm (
         .clk             (clk),
-        .rst             (sys_rst),
+        .rst             (rst),
+        .i_soft_rst      (soft_reset),
         .i_sem_init      (sem_status_init),
         .i_sem_obs       (sem_status_obs),
+        .i_sem_inj       (sem_status_inj),
+        .i_sem_busy      (sem_cmd_busy | sem_status_cls),
         .i_ps_req_toggle (ps_req_toggle),
         .i_ps_opcode     (bram_sem_opcode),
         .i_ps_lfa        (bram_sem_addr),
@@ -199,12 +202,15 @@ module tb_fault_inj_system;
         .o_word_data  (qry_word_data),
         .o_bit_val    (qry_bit_val),
         .o_timeout    (qry_timeout),
-        .i_mon_txdata (mon_txdata),
-        .i_mon_txwrite(mon_txwrite),
-        .o_mon_txfull (mon_txfull),
-        .o_mon_rxdata (mon_rxdata),
-        .i_mon_rxread (mon_rxread),
-        .o_mon_rxempty(mon_rxempty)
+        .i_mon_txdata   (mon_txdata),
+        .i_mon_txwrite  (mon_txwrite),
+        .o_mon_txfull   (mon_txfull),
+        .o_mon_rxdata   (mon_rxdata),
+        .i_mon_rxread   (mon_rxread),
+        .o_mon_rxempty  (mon_rxempty),
+        .o_dbg_state    (),
+        .o_dbg_word_cnt (),
+        .o_dbg_echo_seen()
     );
 
     dut_runner #(
@@ -502,14 +508,51 @@ module tb_fault_inj_system;
                      ack_reg[3:1], fail_reg);
         end
 
-        // 7. 用例 F: 切回 Observation 模式 (8'hA0)
+        // 7. 用例 F: 验证在 SEM 处于 IDLE 且 PS_REG_TOGGLE==1 时执行 soft_reset 不死锁且不重触发
+        ps_write(13'h0018, 32'd1);
+        repeat (2) @(posedge clk);
+        ps_write(13'h0018, 32'd0);
+        local_toggle = 1'b0;
+        repeat (20) @(posedge clk);
+
+        ps_read(13'h0008, rdata);
+        ps_read(13'h000C, ack_reg); // 临时复用变量读取 0x000C
+        ps_read(13'h0010, pre_w);   // 临时读取 fsm_state
+        ps_read(13'h0014, post_w);  // 临时读取 fsm_ack_status
+        if (rdata[0] !== 1'b1 || pre_w[3:0] !== 4'd3 || ack_reg[0] !== 1'b0 || post_w[0] !== 1'b0) begin
+            $display("[FAIL] Step 7 SoftReset-in-IDLE: reg08=0x%08X state=%0d reg0C=0x%08X reg14=0x%08X",
+                     rdata, pre_w[3:0], ack_reg, post_w);
+            err_cnt = err_cnt + 1;
+        end else begin
+            // 软复位恢复后再次下发 Q 指令确认通道畅通
+            ps_run_cmd(8'h51, {20'h051A0, 7'd22, 5'd0});
+            if (ack_reg[3:1] !== 3'd0 || pre_w !== 32'hCAFE_BABF) begin
+                $display("[FAIL] Step 7 Post-SoftReset Q Readback: err=%0d pre=0x%08X", ack_reg[3:1], pre_w);
+                err_cnt = err_cnt + 1;
+            end else begin
+                $display("[PASS] Step 7: SoftReset-in-IDLE recovered cleanly & Q OK (pre=0x%08X)", pre_w);
+            end
+        end
+
+        // 8. 用例 G: 切回 Observation 模式 (8'hA0)，并再测 Observation 态下的 soft_reset 自动归 IDLE
         ps_run_cmd(8'hA0, 32'd0);
         ps_read(13'h0008, rdata);
         if (ack_reg[3:1] !== 3'd0 || rdata[3] !== 1'b1) begin
-            $display("[FAIL] Step 7 Enter Obs: err=%0d reg08=0x%08X", ack_reg[3:1], rdata);
+            $display("[FAIL] Step 8 Enter Obs: err=%0d reg08=0x%08X", ack_reg[3:1], rdata);
             err_cnt = err_cnt + 1;
         end else begin
-            $display("[PASS] Step 7: Returned to Observation mode (0x0008=0x%08X)", rdata);
+            ps_write(13'h0018, 32'd1);
+            repeat (2) @(posedge clk);
+            ps_write(13'h0018, 32'd0);
+            local_toggle = 1'b0;
+            ps_read(13'h0008, rdata);
+            while (rdata[0] !== 1'b1) ps_read(13'h0008, rdata);
+            if (rdata[3] !== 1'b0) begin
+                $display("[FAIL] Step 8 SoftReset-in-Obs did not return to IDLE: 0x0008=0x%08X", rdata);
+                err_cnt = err_cnt + 1;
+            end else begin
+                $display("[PASS] Step 8: Obs verified & SoftReset-in-Obs auto-returned to IDLE (0x0008=0x%08X)", rdata);
+            end
         end
 
         if (err_cnt == 0) begin

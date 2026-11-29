@@ -14,11 +14,14 @@ module fault_inj_fsm #(
     parameter [3:0] MAX_FAIL_LIMIT = 4'd10  // 允许最大失败次数 (超过 10 次即第 11 次失败时中止上报)
 ) (
     input wire clk,
-    input wire rst,
+    input wire rst,        // 硬件主复位 (仅接 pl_rst[0])
+    input wire i_soft_rst, // PS 软复位 (复位控制状态机，但保留 SEM 已完成初始化历史)
 
     // SEM 原始状态输入
     input wire i_sem_init,
     input wire i_sem_obs,
+    input wire i_sem_inj,
+    input wire i_sem_busy,
 
     // PS <-> PL 交互接口 (接 bram_ctrl)
     input  wire        i_ps_req_toggle,
@@ -81,15 +84,23 @@ module fault_inj_fsm #(
     localparam S_SEM_ERR       = 4'd15;
 
     reg sem_init_d1;
-    always @(posedge clk) begin
-        if (rst) begin
-            sem_init_d1 <= 1'b0;
-        end else begin
-            sem_init_d1 <= i_sem_init;
-        end
-    end
+    reg sem_hw_initialized;
 
     wire init_fall_edge = (sem_init_d1 == 1'b1) && (i_sem_init == 1'b0);
+
+    always @(posedge clk) begin
+        if (rst) begin
+            sem_init_d1        <= 1'b0;
+            sem_hw_initialized <= 1'b0;
+        end else begin
+            sem_init_d1 <= i_sem_init;
+            if (i_sem_init) begin
+                sem_hw_initialized <= 1'b0;
+            end else if (init_fall_edge || (!i_sem_init && i_sem_obs)) begin
+                sem_hw_initialized <= 1'b1;
+            end
+        end
+    end
     wire sem_cmd_done   = (o_cmd_req_toggle == i_cmd_ack_toggle);
     wire sem_qry_done   = (o_qry_req_toggle == i_qry_ack_toggle);
     wire dut_run_done   = (o_dut_req_toggle == i_dut_ack_toggle);
@@ -100,7 +111,7 @@ module fault_inj_fsm #(
     reg [ 3:0] fail_cnt;
 
     always @(posedge clk) begin
-        if (rst) begin
+        if (rst || i_soft_rst) begin
             o_sem_init_done  <= 1'b0;
             o_sem_fsm_state  <= S_WAIT_INIT;
             o_pl_ack_toggle  <= 1'b0;
@@ -127,6 +138,10 @@ module fault_inj_fsm #(
                 S_WAIT_INIT: begin
                     if (init_fall_edge || (!i_sem_init && i_sem_obs)) begin
                         o_sem_fsm_state <= S_INIT_DONE;
+                    end else if (sem_hw_initialized && !i_sem_init && !i_sem_obs && !i_sem_inj && !i_sem_busy) begin
+                        // 软复位恢复场景：SEM 在硬件层面早已完成初始化且当前正处于 IDLE
+                        o_sem_init_done <= 1'b1;
+                        o_sem_fsm_state <= S_READY_IDLE;
                     end
                 end
 

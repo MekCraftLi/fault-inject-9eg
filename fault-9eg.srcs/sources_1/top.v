@@ -85,6 +85,9 @@ module top ();
     wire [31:0] qry_word_data;
     wire        qry_bit_val;
     wire        qry_timeout;
+    wire [ 2:0] qry_dbg_state;
+    wire [ 6:0] qry_dbg_word_cnt;
+    wire        qry_dbg_echo_seen;
 
     wire        dut_req_toggle;
     wire        dut_ack_toggle;
@@ -92,6 +95,13 @@ module top ();
     wire [31:0] runner_golden_result;
     wire        runner_mismatch;
     wire        runner_timeout;
+
+    wire        sem_any_busy =
+        status_correction |
+        status_classification |
+        status_diagnostic_scan |
+        status_detect_only |
+        command_busy;
 
     // =========================================================================
     // 模块 1: Block Design 顶层包装
@@ -113,9 +123,12 @@ module top ();
     // =========================================================================
     fault_inj_fsm fault_inj_fsm_inst (
         .clk             (pl_clk),
-        .rst             (sys_rst),
+        .rst             (pl_rst[0]),
+        .i_soft_rst      (soft_reset),
         .i_sem_init      (status_initialization),
         .i_sem_obs       (status_observation),
+        .i_sem_inj       (status_injection),
+        .i_sem_busy      (sem_any_busy),
 
         .i_ps_req_toggle (ps_req_toggle),
         .i_ps_opcode     (bram_sem_opcode),
@@ -182,12 +195,16 @@ module top ();
         .o_bit_val    (qry_bit_val),
         .o_timeout    (qry_timeout),
 
-        .i_mon_txdata (mon_txdata),
-        .i_mon_txwrite(mon_txwrite),
-        .o_mon_txfull (mon_txfull),
-        .o_mon_rxdata (mon_rxdata),
-        .i_mon_rxread (mon_rxread),
-        .o_mon_rxempty(mon_rxempty)
+        .i_mon_txdata    (mon_txdata),
+        .i_mon_txwrite   (mon_txwrite),
+        .o_mon_txfull    (mon_txfull),
+        .o_mon_rxdata    (mon_rxdata),
+        .i_mon_rxread    (mon_rxread),
+        .o_mon_rxempty   (mon_rxempty),
+
+        .o_dbg_state     (qry_dbg_state),
+        .o_dbg_word_cnt  (qry_dbg_word_cnt),
+        .o_dbg_echo_seen (qry_dbg_echo_seen)
     );
 
     dut_runner dut_runner_inst (
@@ -337,6 +354,106 @@ module top ();
         .aux_error_cr_ne(1'b0),
         .aux_error_cr_es(1'b0),
         .aux_error_uc   (1'b0)
+    );
+
+    // =========================================================================
+    // 模块 6: 全链路在线抓取调试核心 (ILA: 27 路探针 + 8192 深度 + Capture Control)
+    // =========================================================================
+    wire [7:0] sem_status_bus = {
+        status_initialization,
+        status_observation,
+        status_injection,
+        status_correction,
+        status_classification,
+        status_essential,
+        status_uncorrectable,
+        command_busy
+    };
+    wire ila_mon_rx_xfer = mon_rxread & (~mon_rxempty);
+    wire ila_bram_wr     = bram_en & (|bram_we);
+
+    reg [3:0] ila_fsm_state_d1;
+    reg [2:0] ila_qry_state_d1;
+    reg [7:0] ila_sem_status_d1;
+    reg       ila_ps_req_d1;
+    reg       ila_fsm_ack_d1;
+    reg       ila_soft_rst_d1;
+    reg       ila_dut_fin_d1;
+    reg       ila_gld_fin_d1;
+    reg [2:0] ila_err_code_d1;
+
+    always @(posedge pl_clk) begin
+        if (pl_rst[0]) begin
+            ila_fsm_state_d1  <= 4'd0;
+            ila_qry_state_d1  <= 3'd0;
+            ila_sem_status_d1 <= 8'd0;
+            ila_ps_req_d1     <= 1'b0;
+            ila_fsm_ack_d1    <= 1'b0;
+            ila_soft_rst_d1   <= 1'b0;
+            ila_dut_fin_d1    <= 1'b0;
+            ila_gld_fin_d1    <= 1'b0;
+            ila_err_code_d1   <= 3'd0;
+        end else begin
+            ila_fsm_state_d1  <= fsm_state;
+            ila_qry_state_d1  <= qry_dbg_state;
+            ila_sem_status_d1 <= sem_status_bus;
+            ila_ps_req_d1     <= ps_req_toggle;
+            ila_fsm_ack_d1    <= fsm_ack_toggle;
+            ila_soft_rst_d1   <= soft_reset;
+            ila_dut_fin_d1    <= dut_finish;
+            ila_gld_fin_d1    <= golden_finish;
+            ila_err_code_d1   <= fsm_err_code;
+        end
+    end
+
+    // 事件合并门控信号：在 Hardware Manager 中作 Capture Control 条件时，
+    // 一帧 8192 深度即可完整记录横跨数毫秒的 Q 回读全字节、注错重试与 DUT/Golden 运行过程
+    wire ila_sample_qual =
+        mon_txwrite |
+        ila_mon_rx_xfer |
+        sem_cmd_strobe |
+        ila_bram_wr |
+        algo_run_clk_en |
+        (~algo_run_rst_n) |
+        (fsm_state      != ila_fsm_state_d1) |
+        (qry_dbg_state  != ila_qry_state_d1) |
+        (sem_status_bus != ila_sem_status_d1) |
+        (ps_req_toggle  != ila_ps_req_d1) |
+        (fsm_ack_toggle != ila_fsm_ack_d1) |
+        (soft_reset     != ila_soft_rst_d1) |
+        (dut_finish     != ila_dut_fin_d1) |
+        (golden_finish  != ila_gld_fin_d1) |
+        (fsm_err_code   != ila_err_code_d1);
+
+    ila_0 ila_inst (
+        .clk    (pl_clk),
+        .probe0 (fsm_state),                                                      // [3:0]
+        .probe1 (fsm_err_code),                                                   // [2:0]
+        .probe2 (fsm_fail_count),                                                 // [3:0]
+        .probe3 (fsm_sem_init_done),                                              // [0:0]
+        .probe4 (ps_req_toggle),                                                  // [0:0]
+        .probe5 (fsm_ack_toggle),                                                 // [0:0]
+        .probe6 (bram_sem_opcode),                                                // [7:0]
+        .probe7 (bram_sem_addr),                                                  // [31:0]
+        .probe8 (sem_status_bus),                                                 // [7:0]
+        .probe9 (sem_cmd_strobe),                                                 // [0:0]
+        .probe10(sem_cmd_code[43:36]),                                            // [7:0]
+        .probe11(qry_dbg_state),                                                  // [2:0]
+        .probe12(mon_txwrite),                                                    // [0:0]
+        .probe13(mon_txdata),                                                     // [7:0]
+        .probe14(ila_mon_rx_xfer),                                                // [0:0]
+        .probe15(mon_rxdata),                                                     // [7:0]
+        .probe16(qry_dbg_word_cnt),                                               // [6:0]
+        .probe17(qry_dbg_echo_seen),                                              // [0:0]
+        .probe18(fsm_pre_word),                                                   // [31:0]
+        .probe19(fsm_post_word),                                                  // [31:0]
+        .probe20({algo_run_rst_n, algo_run_clk_en, dut_finish, golden_finish}),   // [3:0]
+        .probe21(fsm_dut_result),                                                 // [31:0]
+        .probe22(fsm_golden_result),                                              // [31:0]
+        .probe23(fsm_dut_mismatch),                                               // [0:0]
+        .probe24({bram_en, (|bram_we), soft_reset, cap_req, mon_rxempty, mon_txfull}), // [5:0]
+        .probe25(bram_addr),                                                      // [12:0]
+        .probe26(ila_sample_qual)                                                 // [0:0]
     );
 
 endmodule
