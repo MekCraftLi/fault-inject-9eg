@@ -57,7 +57,6 @@ module fault_inj_fsm (
                 S_WAIT_INIT: begin
                     // 等待 sem_init 信号的下降沿，或者OBS状态下的初始化完成
                     if (init_fall_edge || (!i_sem_init && i_sem_obs)) begin
-                        o_sem_init_done <= 1'b1;
                         o_sem_fsm_state <= S_INIT_DONE;
                     end
                 end
@@ -78,6 +77,8 @@ module fault_inj_fsm (
                     if (i_cmd_timeout) begin
                         o_sem_fsm_state <= S_SEM_ERR;
                     end else if (sem_cmd_done) begin
+                        // 只有在确认 SEM 已经切换到 IDLE 状态后，才向 PS 拉高完成通知
+                        o_sem_init_done <= 1'b1;
                         o_sem_fsm_state <= S_STATUS_IDLE;
                     end
                 end

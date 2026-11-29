@@ -12,18 +12,15 @@ module top ();
     wire        pl_clk;
     wire [ 0:0] pl_rst;
 
-    // 2. bram_ctrl 与系统各模块互连信号
-    wire [31:0] param1;
-    wire [31:0] param2;
+    // 2. bram_ctrl 与系统各模块互连信号 (部分为后续 DUT 阶段预留默认值)
+    wire [31:0] param1 = 32'd0;
+    wire [31:0] param2 = 32'd0;
     wire [31:0] dut_result;
 
-    wire [31:0] execution_cyc_length;
-    wire [31:0] inject_cycle;
-    wire [ 7:0] ia_upper;
-    wire [31:0] ia_lower;
-    wire        inject_strobe;
-    wire        inject_enable;
-    wire        reset_rtl;
+    wire [31:0] execution_cyc_length = 32'd0;
+    wire [31:0] inject_cycle = 32'd0;
+    wire        inject_enable = 1'b0;
+    wire        reset_rtl = 1'b0;
 
     wire        status_injection;
     wire        status_observation;
@@ -46,11 +43,12 @@ module top ();
     wire status_uncorrectable;
     wire cap_req;
 
-    // 44 位指令字拼装逻辑
-    wire [43:0] command_code;
-    assign command_code = {ia_upper[7:4], ia_upper[3:0], 4'b0000, ia_lower[31:0]};
+    // 4.1 fault_inj_fsm <-> sem_cmd_ctrl <-> bram_ctrl 互联信号
+    wire [43:0] bram_sem_command_code;
+    wire        ps_req_toggle;
+    wire        soft_reset;
+    wire        sys_rst = pl_rst[0] | soft_reset;
 
-    // 4.1 fault_inj_fsm <-> sem_cmd_ctrl 互联信号
     wire        fsm_sem_init_done;
     wire [ 3:0] fsm_state;
     wire        cmd_req_toggle;
@@ -81,7 +79,7 @@ module top ();
      */
     fault_inj_fsm fault_inj_fsm_inst (
         .clk             (pl_clk),
-        .rst             (pl_rst),
+        .rst             (sys_rst),
         .i_sem_init      (status_initialization),
         .i_sem_obs       (status_observation),
         .o_sem_init_done (fsm_sem_init_done),
@@ -96,7 +94,7 @@ module top ();
 
     sem_cmd_ctrl sem_cmd_ctrl_inst (
         .clk         (pl_clk),
-        .rst         (pl_rst),
+        .rst         (sys_rst),
 
         .i_req_toggle(cmd_req_toggle),
         .i_cmd_opcode(cmd_opcode),
@@ -110,41 +108,32 @@ module top ();
         .o_sem_strobe(sem_cmd_strobe),
         .o_sem_code  (sem_cmd_code)
     );
-	
 
     // =========================================================================
     // 模块 2: BRAM 寄存器映射控制
     // =========================================================================
     bram_ctrl bram_ctrl_inst (
         .clk     (bram_clk),
-        .rst_n   (!bram_rst),
+        .rst     (bram_rst),
         .en      (bram_en),
         .we      (bram_we),
         .addr    (bram_addr),
         .data_in (bram_wr_data),
         .data_out(bram_rd_data),
 
-        // 加法器数据接口
-        .param1    (param1),
-        .param2    (param2),
-        .dut_result(dut_result),
+        // SEM 控制与反馈接口
+        .sem_command_code         (bram_sem_command_code),
+        .sem_status_initialization(status_initialization),
+        .sem_status_observation   (status_observation),
+        .sem_status_injection     (status_injection),
+        .sem_status_classification(status_classification),
+        .sem_init_done            (fsm_sem_init_done),
 
-        // 测试与注错控制接口
-        .execution_cyc_length(execution_cyc_length),
-        .inject_cycle        (inject_cycle),
-        .ia_upper            (ia_upper),
-        .ia_lower            (ia_lower),
-        .inject_strobe       (inject_strobe),
-        .inject_enable       (inject_enable),
-        .reset_rtl           (reset_rtl),
-
-        // 状态反馈接口
-        .status_injection     (status_injection),
-        .status_observation   (status_observation),
-        .status_initialization(status_initialization),
-        .command_busy         (command_busy),
-        .current_cycle        (current_cycle),
-        .expired_cycle        (expired_cycle)
+        // 状态机反馈与控制接口
+        .fsm_status   (fsm_state),
+        .fsm_ack      (1'b0),
+        .ps_req_toggle(ps_req_toggle),
+        .soft_reset   (soft_reset)
     );
 
     // =========================================================================
