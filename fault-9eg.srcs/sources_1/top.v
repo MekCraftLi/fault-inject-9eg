@@ -12,7 +12,7 @@ module top ();
     wire        pl_clk;
     wire [ 0:0] pl_rst;
 
-    // 2. bram_ctrl 与系统各模块互连信号 (部分为后续 DUT 阶段预留默认值)
+    // 2. FIM / DUT 预留互联信号
     wire [31:0] param1 = 32'd0;
     wire [31:0] param2 = 32'd0;
     wire [31:0] dut_result;
@@ -43,7 +43,17 @@ module top ();
     wire status_uncorrectable;
     wire cap_req;
 
-    // 4.1 fault_inj_fsm <-> sem_cmd_ctrl <-> bram_ctrl 互联信号
+    // 4.1 Monitor 字节流接口
+    wire [ 7:0] mon_txdata;
+    wire        mon_txwrite;
+    wire        mon_txfull;
+    wire [ 7:0] mon_rxdata;
+    wire        mon_rxread;
+    wire        mon_rxempty;
+
+    // 4.2 fault_inj_fsm <-> sem_cmd_ctrl <-> sem_query_ctrl <-> bram_ctrl 互联信号
+    wire [31:0] bram_sem_addr;
+    wire [ 7:0] bram_sem_opcode;
     wire [43:0] bram_sem_command_code;
     wire        ps_req_toggle;
     wire        soft_reset;
@@ -51,6 +61,13 @@ module top ();
 
     wire        fsm_sem_init_done;
     wire [ 3:0] fsm_state;
+    wire        fsm_ack_toggle;
+    wire [ 2:0] fsm_err_code;
+    wire [31:0] fsm_pre_word;
+    wire [31:0] fsm_post_word;
+    wire        fsm_pre_bit;
+    wire        fsm_post_bit;
+
     wire        cmd_req_toggle;
     wire [ 7:0] cmd_opcode;
     wire [31:0] cmd_lfa;
@@ -58,6 +75,13 @@ module top ();
     wire        cmd_timeout;
     wire        sem_cmd_strobe;
     wire [43:0] sem_cmd_code;
+
+    wire        qry_req_toggle;
+    wire [31:0] qry_lfa;
+    wire        qry_ack_toggle;
+    wire [31:0] qry_word_data;
+    wire        qry_bit_val;
+    wire        qry_timeout;
 
     // =========================================================================
     // 模块 1: Block Design 顶层包装
@@ -74,22 +98,39 @@ module top ();
         .pl_rst           (pl_rst)
     );
 
-    /**
-     * @brief 状态机
-     */
+    // =========================================================================
+    // 模块 2: 故障注入编排主状态机 & SEM 驱动层
+    // =========================================================================
     fault_inj_fsm fault_inj_fsm_inst (
         .clk             (pl_clk),
         .rst             (sys_rst),
         .i_sem_init      (status_initialization),
         .i_sem_obs       (status_observation),
+
+        .i_ps_req_toggle (ps_req_toggle),
+        .i_ps_opcode     (bram_sem_opcode),
+        .i_ps_lfa        (bram_sem_addr),
         .o_sem_init_done (fsm_sem_init_done),
         .o_sem_fsm_state (fsm_state),
+        .o_pl_ack_toggle (fsm_ack_toggle),
+        .o_err_code      (fsm_err_code),
+        .o_pre_word      (fsm_pre_word),
+        .o_post_word     (fsm_post_word),
+        .o_pre_bit       (fsm_pre_bit),
+        .o_post_bit      (fsm_post_bit),
 
         .o_cmd_req_toggle(cmd_req_toggle),
         .o_cmd_opcode    (cmd_opcode),
         .o_cmd_lfa       (cmd_lfa),
         .i_cmd_ack_toggle(cmd_ack_toggle),
-        .i_cmd_timeout   (cmd_timeout)
+        .i_cmd_timeout   (cmd_timeout),
+
+        .o_qry_req_toggle(qry_req_toggle),
+        .o_qry_lfa       (qry_lfa),
+        .i_qry_ack_toggle(qry_ack_toggle),
+        .i_qry_word_data (qry_word_data),
+        .i_qry_bit_val   (qry_bit_val),
+        .i_qry_timeout   (qry_timeout)
     );
 
     sem_cmd_ctrl sem_cmd_ctrl_inst (
@@ -109,8 +150,27 @@ module top ();
         .o_sem_code  (sem_cmd_code)
     );
 
+    sem_query_ctrl sem_query_ctrl_inst (
+        .clk          (pl_clk),
+        .rst          (sys_rst),
+
+        .i_req_toggle (qry_req_toggle),
+        .i_lfa        (qry_lfa),
+        .o_ack_toggle (qry_ack_toggle),
+        .o_word_data  (qry_word_data),
+        .o_bit_val    (qry_bit_val),
+        .o_timeout    (qry_timeout),
+
+        .i_mon_txdata (mon_txdata),
+        .i_mon_txwrite(mon_txwrite),
+        .o_mon_txfull (mon_txfull),
+        .o_mon_rxdata (mon_rxdata),
+        .i_mon_rxread (mon_rxread),
+        .o_mon_rxempty(mon_rxempty)
+    );
+
     // =========================================================================
-    // 模块 2: BRAM 寄存器映射控制
+    // 模块 3: BRAM 寄存器映射控制
     // =========================================================================
     bram_ctrl bram_ctrl_inst (
         .clk     (bram_clk),
@@ -122,6 +182,8 @@ module top ();
         .data_out(bram_rd_data),
 
         // SEM 控制与反馈接口
+        .sem_command_addr         (bram_sem_addr),
+        .sem_command_type         (bram_sem_opcode),
         .sem_command_code         (bram_sem_command_code),
         .sem_status_initialization(status_initialization),
         .sem_status_observation   (status_observation),
@@ -129,19 +191,24 @@ module top ();
         .sem_status_classification(status_classification),
         .sem_init_done            (fsm_sem_init_done),
 
-        // 状态机反馈与控制接口
+        // 状态机反馈与回读数据
         .fsm_status   (fsm_state),
-        .fsm_ack      (1'b0),
+        .fsm_ack      (fsm_ack_toggle),
+        .fsm_err_code (fsm_err_code),
+        .qry_pre_bit  (fsm_pre_bit),
+        .qry_post_bit (fsm_post_bit),
+        .qry_pre_word (fsm_pre_word),
+        .qry_post_word(fsm_post_word),
         .ps_req_toggle(ps_req_toggle),
         .soft_reset   (soft_reset)
     );
 
     // =========================================================================
-    // 模块 3: 故障注入管理与时钟门控 (FIM)
+    // 模块 4: 故障注入管理与时钟门控 (FIM)
     // =========================================================================
     fim fim_inst (
         .clk  (pl_clk),
-        .rst_n(!reset_rtl), // reset_rtl 为 1 时复位
+        .rst_n(!reset_rtl),
 
         .cycle_to_finish(execution_cyc_length),
         .cycle_to_inject(inject_cycle),
@@ -156,7 +223,7 @@ module top ();
     );
 
     // =========================================================================
-    // 模块 4: 被测对象 (DUT 加法器)
+    // 模块 5: 被测对象 (DUT 加法器)
     // =========================================================================
     (* DONT_TOUCH = "TRUE" *)
     adder_dut dut_inst (
@@ -168,70 +235,38 @@ module top ();
     );
 
     // =========================================================================
-    // 模块 5: SEM Ultra+ 硬件控制器与原语集成
+    // 模块 6: SEM Ultra+ 硬件控制器与原语集成
     // =========================================================================
     sem_ultra_0_support sem_support_inst (
         .icap_clk(pl_clk),
 
-        // 巡检状态(Observation, Detect_only, Diagnostic_scan) 的时候，读取完成一个配置帧之后，发出一个周期的脉冲
         .status_heartbeat      (status_heartbeat),
-
-        // 状态1. SEM正在初始化
         .status_initialization (status_initialization),
-
-        // 状态2. SEM正在巡检
         .status_observation    (status_observation),
-
-        // 状态3. SEM正在执行注错
         .status_injection      (status_injection),
-
-        // 状态4. SEM正在纠错
         .status_correction     (status_correction),
-        // 状态4.1 纠错是否成功，1表示不成功，超出ECC纠错能力
         .status_uncorrectable  (status_uncorrectable),
-
-        // 状态5. SEM正在分类错误
         .status_classification (status_classification),
-        // 状态5.1 分类之后的错误是否是essential
         .status_essential      (status_essential),
-
-        // 诊断扫描中，进行全片扫描
         .status_diagnostic_scan(status_diagnostic_scan),
-
-        // 关闭纠错功能，只进行巡检，遇到错误之后拉低
         .status_detect_only    (status_detect_only),
 
+        // 直连 Monitor 字节流接口给 sem_query_ctrl
+        .monitor_txdata (mon_txdata),
+        .monitor_txwrite(mon_txwrite),
+        .monitor_txfull (mon_txfull),
+        .monitor_rxdata (mon_rxdata),
+        .monitor_rxread (mon_rxread),
+        .monitor_rxempty(mon_rxempty),
 
-
-
-        .uart_tx(),
-        .uart_rx(1'b1),
-
-
-        // 必须要求command_busy为低时有效
         .command_strobe(sem_cmd_strobe),
-
-        // strobe被采样之后，置高，表示正在解析和执行命令
         .command_busy  (command_busy),
-
-
-        // 命令码，44bit，低32bit为{SLR(2), Frame(18), Word(7), Bit(5)}, 
-        // 采样：command_strobe为高，并且clk为上升沿时候采样
         .command_code  (sem_cmd_code),
 
-
-
-        // 外部仲裁器要求尽快释放ICAP
         .cap_rel(1'b0),
-
-        // 外部仲裁器准许使用ICAP
         .cap_gnt(1'b1),
-
-        // SEM向外部仲裁器申请使用ICAP
         .cap_req(cap_req),
 
-
-        // 外部错误检查
         .aux_error_cr_ne(1'b0),
         .aux_error_cr_es(1'b0),
         .aux_error_uc   (1'b0)

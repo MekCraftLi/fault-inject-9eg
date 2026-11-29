@@ -201,9 +201,13 @@ module sem_ultra_0_support (
   output wire        status_essential,
   output wire        status_uncorrectable,
 
-// UART interface
-  output wire        uart_tx,
-  input  wire        uart_rx,
+// Monitor interface
+  output wire [7:0]  monitor_txdata,
+  output wire        monitor_txwrite,
+  input  wire        monitor_txfull,
+  input  wire [7:0]  monitor_rxdata,
+  output wire        monitor_rxread,
+  input  wire        monitor_rxempty,
 
 // Command interface
   input  wire        command_strobe,
@@ -247,13 +251,6 @@ module sem_ultra_0_support (
   wire        fecc_crcerror;
   wire [26:0] fecc_far;
   wire  [1:0] fecc_farsel;
-
-  wire  [7:0] monitor_txdata;
-  wire        monitor_txwrite;
-  wire        monitor_txfull;
-  wire  [7:0] monitor_rxdata;
-  wire        monitor_rxread;
-  wire        monitor_rxempty;
 
 
   assign icap_clk_i = icap_clk;
@@ -328,22 +325,6 @@ module sem_ultra_0_support (
     .fecc_crcerror(fecc_crcerror),
     .fecc_far(fecc_far),
     .fecc_farsel(fecc_farsel));
-
-  ///////////////////////////////////////////////////////////////////////////
-  // Instantiate the UART helper block. 
-  ///////////////////////////////////////////////////////////////////////////
-
-  sem_ultra_0_uart example_uart (
-    .icap_clk(icap_clk_i),
-    .uart_tx(uart_tx),
-    .uart_rx(uart_rx),
-    .monitor_txdata(monitor_txdata),
-    .monitor_txwrite(monitor_txwrite),
-    .monitor_txfull(monitor_txfull),
-    .monitor_rxdata(monitor_rxdata),
-    .monitor_rxread(monitor_rxread),
-    .monitor_rxempty(monitor_rxempty));
-
 
 endmodule
 
