@@ -50,6 +50,7 @@ puts "\[INFO\]: BSP output path \[${bsp_out_dir}\]\n"
 # 4. 调用 HSI 打开硬件设计并生成/编译 UltraScale+ BSP
 hsi::open_hw_design $target_xsa
 hsi::create_sw_design "standalone_bsp" -os "standalone" -proc "psu_cortexa53_0"
+hsi::add_library xilffs
 hsi::generate_bsp -dir $bsp_out_dir -compile
 
 puts "\n\[SUCCESS\]: Standalone BSP generate completed!\n"

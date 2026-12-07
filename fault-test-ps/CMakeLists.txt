@@ -41,7 +41,7 @@ target_link_directories(application.elf PRIVATE
 )
 
 target_link_libraries(application.elf PRIVATE
-        "-Wl,--start-group,-lxil,-lgcc,-lc,-lstdc++,--end-group"
+        "-Wl,--start-group,-lxil,-lxilffs,-lgcc,-lc,-lm,-lstdc++,--end-group"
 )
 
 add_custom_command(TARGET application.elf POST_BUILD

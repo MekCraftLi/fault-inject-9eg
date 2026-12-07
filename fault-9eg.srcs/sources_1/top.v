@@ -25,18 +25,22 @@ module top ();
     wire [31:0] dut_raw_result;
     wire        dut_sync_rst;
     wire        dut_valid_in;
-    wire signed [15:0] dut_data_in;
+    wire signed [15:0] dut_data_in_i;
+    wire signed [15:0] dut_data_in_q;
     wire        dut_valid_out;
-    wire signed [32:0] dut_data_out;
+    wire signed [31:0] dut_data_out_i;
+    wire signed [31:0] dut_data_out_q;
 
     wire        golden_clk;
     wire        golden_finish;
     wire [31:0] golden_raw_result;
     wire        gld_sync_rst;
     wire        gld_valid_in;
-    wire signed [15:0] gld_data_in;
+    wire signed [15:0] gld_data_in_i;
+    wire signed [15:0] gld_data_in_q;
     wire        gld_valid_out;
-    wire signed [32:0] gld_data_out;
+    wire signed [31:0] gld_data_out_i;
+    wire signed [31:0] gld_data_out_q;
 
     wire        rrc_cmp_done;
     wire        rrc_any_mismatch;
@@ -46,9 +50,9 @@ module top ();
     wire [ 7:0] rrc_sym_step;
     wire [ 7:0] rrc_num_syms;
     wire [ 6:0] rrc_dut_stim_idx;
-    wire signed [15:0] rrc_dut_stim_sample;
+    wire [31:0] rrc_dut_stim_iq;
     wire [ 6:0] rrc_gld_stim_idx;
-    wire signed [15:0] rrc_gld_stim_sample;
+    wire [31:0] rrc_gld_stim_iq;
     wire [15:0] rrc_mismatch_cnt;
     wire [15:0] rrc_first_err_idx;
     wire [ 7:0] rrc_dut_valid_cnt;
@@ -56,8 +60,10 @@ module top ();
     wire [31:0] rrc_max_abs_err;
     wire [15:0] rrc_sym_err_cnt;
     wire [ 6:0] rrc_ps_out_rd_addr;
-    wire signed [31:0] rrc_ps_dut_out_rdata;
-    wire signed [31:0] rrc_ps_gld_out_rdata;
+    wire signed [31:0] rrc_ps_dut_out_i_rdata;
+    wire signed [31:0] rrc_ps_gld_out_i_rdata;
+    wire signed [31:0] rrc_ps_dut_out_q_rdata;
+    wire signed [31:0] rrc_ps_gld_out_q_rdata;
 
     // 3. SEM 状态与原语控制信号
     wire status_heartbeat;
@@ -288,24 +294,26 @@ module top ();
         .dut_exec_cycles(exec_cycles_cfg),
 
         // RRC 参数与多样本交互
-        .rrc_sample_len      (rrc_sample_len),
-        .rrc_flush_len       (rrc_flush_len),
-        .rrc_sym_offset      (rrc_sym_offset),
-        .rrc_sym_step        (rrc_sym_step),
-        .rrc_num_syms        (rrc_num_syms),
-        .rrc_dut_stim_idx    (rrc_dut_stim_idx),
-        .rrc_dut_stim_sample (rrc_dut_stim_sample),
-        .rrc_gld_stim_idx    (rrc_gld_stim_idx),
-        .rrc_gld_stim_sample (rrc_gld_stim_sample),
-        .rrc_mismatch_cnt    (rrc_mismatch_cnt),
-        .rrc_first_err_idx   (rrc_first_err_idx),
-        .rrc_dut_valid_cnt   (rrc_dut_valid_cnt),
-        .rrc_gld_valid_cnt   (rrc_gld_valid_cnt),
-        .rrc_max_abs_err     (rrc_max_abs_err),
-        .rrc_sym_err_cnt     (rrc_sym_err_cnt),
-        .rrc_ps_out_rd_addr  (rrc_ps_out_rd_addr),
-        .rrc_ps_dut_out_rdata(rrc_ps_dut_out_rdata),
-        .rrc_ps_gld_out_rdata(rrc_ps_gld_out_rdata),
+        .rrc_sample_len        (rrc_sample_len),
+        .rrc_flush_len         (rrc_flush_len),
+        .rrc_sym_offset        (rrc_sym_offset),
+        .rrc_sym_step          (rrc_sym_step),
+        .rrc_num_syms          (rrc_num_syms),
+        .rrc_dut_stim_idx      (rrc_dut_stim_idx),
+        .rrc_dut_stim_iq       (rrc_dut_stim_iq),
+        .rrc_gld_stim_idx      (rrc_gld_stim_idx),
+        .rrc_gld_stim_iq       (rrc_gld_stim_iq),
+        .rrc_mismatch_cnt      (rrc_mismatch_cnt),
+        .rrc_first_err_idx     (rrc_first_err_idx),
+        .rrc_dut_valid_cnt     (rrc_dut_valid_cnt),
+        .rrc_gld_valid_cnt     (rrc_gld_valid_cnt),
+        .rrc_max_abs_err       (rrc_max_abs_err),
+        .rrc_sym_err_cnt       (rrc_sym_err_cnt),
+        .rrc_ps_out_rd_addr    (rrc_ps_out_rd_addr),
+        .rrc_ps_dut_out_i_rdata(rrc_ps_dut_out_i_rdata),
+        .rrc_ps_gld_out_i_rdata(rrc_ps_gld_out_i_rdata),
+        .rrc_ps_dut_out_q_rdata(rrc_ps_dut_out_q_rdata),
+        .rrc_ps_gld_out_q_rdata(rrc_ps_gld_out_q_rdata),
 
         // 状态机反馈、回读与计算结果
         .fsm_status    (fsm_state),
@@ -339,17 +347,18 @@ module top ();
         .dut_clk        (dut_clk)
     );
 
-    (* DONT_TOUCH = "TRUE", shreg_extract = "no" *)
-    rrc_mf_csd dut_inst (
+    (* DONT_TOUCH = "TRUE" *)
+    rrc_iq_dsp dut_inst (
         .clk       (dut_clk),
         .reset     (~algo_run_rst_n),
         .clk_enable(1'b1),
-        .dataIn    (dut_data_in),
-        .validIn   (dut_valid_in),
         .syncReset (dut_sync_rst),
-        .ce_out    (),
-        .dataOut   (dut_data_out),
-        .validOut  (dut_valid_out)
+        .validIn   (dut_valid_in),
+        .dataIn_i  (dut_data_in_i),
+        .dataIn_q  (dut_data_in_q),
+        .validOut  (dut_valid_out),
+        .dataOut_i (dut_data_out_i),
+        .dataOut_q (dut_data_out_q)
     );
 
     fim fim_golden_inst (
@@ -365,60 +374,67 @@ module top ();
         .dut_clk        (golden_clk)
     );
 
-    (* DONT_TOUCH = "TRUE", shreg_extract = "no" *)
-    rrc_mf_csd golden_inst (
+    (* DONT_TOUCH = "TRUE" *)
+    rrc_iq_dsp golden_inst (
         .clk       (golden_clk),
         .reset     (~algo_run_rst_n),
         .clk_enable(1'b1),
-        .dataIn    (gld_data_in),
-        .validIn   (gld_valid_in),
         .syncReset (gld_sync_rst),
-        .ce_out    (),
-        .dataOut   (gld_data_out),
-        .validOut  (gld_valid_out)
+        .validIn   (gld_valid_in),
+        .dataIn_i  (gld_data_in_i),
+        .dataIn_q  (gld_data_in_q),
+        .validOut  (gld_valid_out),
+        .dataOut_i (gld_data_out_i),
+        .dataOut_q (gld_data_out_q)
     );
 
     rrc_dut_channel rrc_channel_inst (
-        .pl_clk            (pl_clk),
-        .sys_rst           (sys_rst),
-        .i_algo_rst_n      (algo_run_rst_n),
-        .i_algo_clk_en     (algo_run_clk_en),
-        .i_dut_fin         (dut_finish),
-        .i_golden_fin      (golden_finish),
-        .i_sample_len      (rrc_sample_len),
-        .i_flush_len       (rrc_flush_len),
-        .i_sym_offset      (rrc_sym_offset),
-        .i_sym_step        (rrc_sym_step),
-        .i_num_syms        (rrc_num_syms),
-        .o_dut_stim_idx    (rrc_dut_stim_idx),
-        .i_dut_stim_sample (rrc_dut_stim_sample),
-        .o_gld_stim_idx    (rrc_gld_stim_idx),
-        .i_gld_stim_sample (rrc_gld_stim_sample),
-        .dut_clk           (dut_clk),
-        .o_dut_sync_rst    (dut_sync_rst),
-        .o_dut_valid_in    (dut_valid_in),
-        .o_dut_data_in     (dut_data_in),
-        .i_dut_valid_out   (dut_valid_out),
-        .i_dut_data_out    (dut_data_out),
-        .golden_clk        (golden_clk),
-        .o_gld_sync_rst    (gld_sync_rst),
-        .o_gld_valid_in    (gld_valid_in),
-        .o_gld_data_in     (gld_data_in),
-        .i_gld_valid_out   (gld_valid_out),
-        .i_gld_data_out    (gld_data_out),
-        .o_cmp_done        (rrc_cmp_done),
-        .o_any_mismatch    (rrc_any_mismatch),
-        .o_dut_rep_word    (dut_raw_result),
-        .o_gld_rep_word    (golden_raw_result),
-        .o_mismatch_cnt    (rrc_mismatch_cnt),
-        .o_first_err_idx   (rrc_first_err_idx),
-        .o_dut_valid_cnt   (rrc_dut_valid_cnt),
-        .o_gld_valid_cnt   (rrc_gld_valid_cnt),
-        .o_max_abs_err     (rrc_max_abs_err),
-        .o_sym_err_cnt     (rrc_sym_err_cnt),
-        .i_ps_out_rd_addr  (rrc_ps_out_rd_addr),
-        .o_ps_dut_out_rdata(rrc_ps_dut_out_rdata),
-        .o_ps_gld_out_rdata(rrc_ps_gld_out_rdata)
+        .pl_clk              (pl_clk),
+        .sys_rst             (sys_rst),
+        .i_algo_rst_n        (algo_run_rst_n),
+        .i_algo_clk_en       (algo_run_clk_en),
+        .i_dut_fin           (dut_finish),
+        .i_golden_fin        (golden_finish),
+        .i_sample_len        (rrc_sample_len),
+        .i_flush_len         (rrc_flush_len),
+        .i_sym_offset        (rrc_sym_offset),
+        .i_sym_step          (rrc_sym_step),
+        .i_num_syms          (rrc_num_syms),
+        .o_dut_stim_idx      (rrc_dut_stim_idx),
+        .i_dut_stim_iq       (rrc_dut_stim_iq),
+        .o_gld_stim_idx      (rrc_gld_stim_idx),
+        .i_gld_stim_iq       (rrc_gld_stim_iq),
+        .dut_clk             (dut_clk),
+        .o_dut_sync_rst      (dut_sync_rst),
+        .o_dut_valid_in      (dut_valid_in),
+        .o_dut_data_in_i     (dut_data_in_i),
+        .o_dut_data_in_q     (dut_data_in_q),
+        .i_dut_valid_out     (dut_valid_out),
+        .i_dut_data_out_i    (dut_data_out_i),
+        .i_dut_data_out_q    (dut_data_out_q),
+        .golden_clk          (golden_clk),
+        .o_gld_sync_rst      (gld_sync_rst),
+        .o_gld_valid_in      (gld_valid_in),
+        .o_gld_data_in_i     (gld_data_in_i),
+        .o_gld_data_in_q     (gld_data_in_q),
+        .i_gld_valid_out     (gld_valid_out),
+        .i_gld_data_out_i    (gld_data_out_i),
+        .i_gld_data_out_q    (gld_data_out_q),
+        .o_cmp_done          (rrc_cmp_done),
+        .o_any_mismatch      (rrc_any_mismatch),
+        .o_dut_rep_word      (dut_raw_result),
+        .o_gld_rep_word      (golden_raw_result),
+        .o_mismatch_cnt      (rrc_mismatch_cnt),
+        .o_first_err_idx     (rrc_first_err_idx),
+        .o_dut_valid_cnt     (rrc_dut_valid_cnt),
+        .o_gld_valid_cnt     (rrc_gld_valid_cnt),
+        .o_max_abs_err       (rrc_max_abs_err),
+        .o_sym_err_cnt       (rrc_sym_err_cnt),
+        .i_ps_out_rd_addr    (rrc_ps_out_rd_addr),
+        .o_ps_dut_out_i_rdata(rrc_ps_dut_out_i_rdata),
+        .o_ps_gld_out_i_rdata(rrc_ps_gld_out_i_rdata),
+        .o_ps_dut_out_q_rdata(rrc_ps_dut_out_q_rdata),
+        .o_ps_gld_out_q_rdata(rrc_ps_gld_out_q_rdata)
     );
 
     // =========================================================================

@@ -76,7 +76,7 @@ module dut_runner #(
                     o_run_clk_en <= 1'b0;
                     timeout_cnt  <= 32'd0;
                     if (has_new_req) begin
-                        o_eff_cycles     <= (i_exec_cycles == 32'd0) ? 32'd114 : i_exec_cycles;
+                        o_eff_cycles     <= (i_exec_cycles == 32'd0) ? 32'd136 : i_exec_cycles;
                         dut_done_seen    <= 1'b0;
                         golden_done_seen <= 1'b0;
                         dut_res_latch    <= 32'd0;

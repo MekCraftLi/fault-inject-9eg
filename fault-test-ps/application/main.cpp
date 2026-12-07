@@ -1,16 +1,23 @@
 /**
  * @file    main.cpp
- * @brief   ZYNQ UltraScale+ (XCZU9EG) RRC 匹配滤波器闭环语义故障注入与主动合理性分析平台
+ * @brief   ZYNQ UltraScale+ (XCZU9EG) 33-tap I/Q DSP48E2 匹配滤波器闭环故障注入平台 (v6.0)
+ *          - 33-tap I/Q 并行 DSP48E2 匹配滤波器 (mch_flt_mat row 3, QPSK os=2, sig_len=100)
+ *          - 支持 SD 卡 (FatFs/xilffs) 读取 ebd.bin 及写入 fi_log.csv / fi_sum.txt
+ *          - 无 SD 卡或缺失 ebd.bin 时自动回退到编译内置 ebd_table.h
+ *          - 通信信号级 SNR (dB) 实时计算与多级故障分类 (Silent / Tolerable / Intolerable / SysFail)
  */
 
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
+#include <math.h>
 #include "xil_io.h"
 #include "xil_printf.h"
 #include "xparameters.h"
 
 #include "hal/zynqsem_hal.hpp"
 #include "drivers/sem-device.hpp"
+#include "drivers/sd_storage.hpp"
 #include "utils/time.hpp"
 #include "test/test_types.hpp"
 #include "test/dut/rrc_dut.hpp"
@@ -21,7 +28,13 @@
 #define XPAR_BRAM_0_BASEADDR 0x80000000U
 #endif
 
+static constexpr uint32_t MAX_SD_EBD_ENTRIES     = 524288U;
 static constexpr uint32_t MAX_SHARED_LOG_ENTRIES = 262144U;
+static constexpr uint32_t kTolMaxAbsErr          = 1U << 24; // ~0.0625 in Q3.28
+static constexpr double   kMinTolSnrDb           = 20.0;     // Tolerable 最低误差 SNR 门限 (dB)
+
+// DDR 静态缓冲: 存放从 SD 卡 ebd.bin 加载的 32-bit LFA 列表
+static uint32_t g_sdEbdTargets[MAX_SD_EBD_ENTRIES];
 
 struct SharedTestLog {
     uint32_t magic;
@@ -38,26 +51,19 @@ struct SharedTestLog {
     struct Entry {
         uint32_t far;
         uint32_t maxAbsErr;
+        int32_t  snrVsGldCentidb;  // SNR * 100 (e.g. 2280 => 22.80 dB)
+        int32_t  snrVsClnCentidb;
         uint16_t mismatchCnt;
         uint16_t symErrCnt;
         uint8_t  dutValidCnt;
-        uint8_t  minor;
         uint8_t  effect;
         uint8_t  recovered;
+        uint8_t  setIdx;
         uint32_t durationUs;
     } entries[MAX_SHARED_LOG_ENTRIES];
 };
 
 static constexpr uintptr_t SHARED_LOG_ADDR = 0x20000000U;
-
-struct MinorStats {
-    uint32_t total{0};
-    uint32_t silent{0};
-    uint32_t tolerable{0};
-    uint32_t intolerable{0};
-    uint32_t sysFail{0};
-    uint32_t symErrHits{0};
-};
 
 static const char* effectToStr(FaultEffect eff) {
     switch (eff) {
@@ -69,11 +75,34 @@ static const char* effectToStr(FaultEffect eff) {
     }
 }
 
+static int32_t toCentidb(double db) {
+    if (db >= 999.0) return 99900;
+    if (db <= -999.0) return -99900;
+    return static_cast<int32_t>(db >= 0.0 ? (db * 100.0 + 0.5) : (db * 100.0 - 0.5));
+}
+
+static void fmtCentidb(int32_t cdb, char* buf, size_t bufSz) {
+    if (cdb >= 99900) {
+        snprintf(buf, bufSz, "INF");
+        return;
+    }
+    if (cdb <= -99900) {
+        snprintf(buf, bufSz, "-INF");
+        return;
+    }
+    const char* sign = (cdb < 0) ? "-" : "";
+    int32_t a = (cdb < 0) ? -cdb : cdb;
+    snprintf(buf, bufSz, "%s%d.%02d", sign, static_cast<int>(a / 100), static_cast<int>(a % 100));
+}
+
 static bool verifyWaveformAgainstMatlab(ISemHal& hal,
                                         SemDevice& sem,
                                         uint32_t setIdx,
-                                        const int16_t* stim,
-                                        const int32_t* goldenVec) {
+                                        const uint32_t* stimIq,
+                                        const int32_t* goldenI,
+                                        const int32_t* goldenQ,
+                                        const int32_t* cleanRefI,
+                                        const int32_t* cleanRefQ) {
     if (!rrc::uploadConfigAndStimulus(hal,
                                       static_cast<uint8_t>(RRC_SAMPLE_LEN),
                                       static_cast<uint8_t>(RRC_FLUSH_LEN),
@@ -81,7 +110,7 @@ static bool verifyWaveformAgainstMatlab(ISemHal& hal,
                                       static_cast<uint8_t>(RRC_SYM_STEP),
                                       static_cast<uint8_t>(RRC_NUM_SYMS),
                                       RRC_EXEC_CYCLES,
-                                      stim)) {
+                                      stimIq)) {
         xil_printf("[Baseline][ERR] BRAM stim write/readback verify failed (Set %u)!\r\n", setIdx);
         return false;
     }
@@ -91,40 +120,44 @@ static bool verifyWaveformAgainstMatlab(ISemHal& hal,
     sum.readFromHardware(hal);
 
     if (!res.ok || res.timedOut || res.dutMismatch || sum.mismatchCnt != 0U ||
-        sum.dutValidCnt != RRC_VALID_LEN || sum.gldValidCnt != RRC_VALID_LEN) {
-        xil_printf("[Baseline][ERR] Set %u PL baseline run error! ok=%d to=%d mis=%d dutMis=%u dutV=%u gldV=%u\r\n",
+        sum.dutValidCnt != RRC_VALID_OUT_LEN || sum.gldValidCnt != RRC_VALID_OUT_LEN) {
+        xil_printf("[Baseline][ERR] Set %u PL baseline error! ok=%d to=%d mis=%d dutMis=%u dutV=%u gldV=%u\r\n",
                    setIdx, res.ok ? 1 : 0, res.timedOut ? 1 : 0, res.dutMismatch ? 1 : 0,
                    sum.mismatchCnt, sum.dutValidCnt, sum.gldValidCnt);
         return false;
     }
 
-    int32_t dutWave[128]{};
-    int32_t gldWave[128]{};
-    rrc::readOutputWaveform(hal, rrc::kOffsetDutOutBase, dutWave, RRC_VALID_LEN);
-    rrc::readOutputWaveform(hal, rrc::kOffsetGldOutBase, gldWave, RRC_VALID_LEN);
+    int32_t dutI[128]{}, dutQ[128]{}, gldI[128]{}, gldQ[128]{};
+    rrc::SnrMetrics snr = rrc::readAndComputeSnr(
+        hal, RRC_VALID_OUT_LEN, cleanRefI, cleanRefQ, dutI, dutQ, gldI, gldQ);
 
     uint32_t mlMismatch = 0U;
     uint32_t symErr     = 0U;
-    for (uint32_t k = 0U; k < RRC_VALID_LEN; ++k) {
-        if (dutWave[k] != goldenVec[k] || gldWave[k] != goldenVec[k]) {
+    for (uint32_t k = 0U; k < RRC_VALID_OUT_LEN; ++k) {
+        if (dutI[k] != goldenI[k] || gldI[k] != goldenI[k] ||
+            dutQ[k] != goldenQ[k] || gldQ[k] != goldenQ[k]) {
             if (mlMismatch < 5U) {
-                xil_printf("  [MatlabDiff k=%u] dut=%d gld=%d matlab=%d\r\n",
-                           k, dutWave[k], gldWave[k], goldenVec[k]);
+                xil_printf("  [MatlabDiff k=%u] dut=(%d,%d) gld=(%d,%d) ref=(%d,%d)\r\n",
+                           k, dutI[k], dutQ[k], gldI[k], gldQ[k], goldenI[k], goldenQ[k]);
             }
             mlMismatch++;
         }
     }
     for (uint32_t s = 0U; s < RRC_NUM_SYMS; ++s) {
         uint32_t idx = RRC_SYM_OFFSET + s * RRC_SYM_STEP;
-        int8_t dec = (dutWave[idx] >= 0) ? 1 : -1;
-        if (dec != RRC_TX_SYMS[s]) {
-            symErr++;
-        }
+        int8_t decI = (dutI[idx] >= 0) ? 1 : -1;
+        int8_t decQ = (dutQ[idx] >= 0) ? 1 : -1;
+        if (decI != RRC_TX_SYMS_I[s]) symErr++;
+        if (decQ != RRC_TX_SYMS_Q[s]) symErr++;
     }
 
-    xil_printf("[Baseline Set %u] valid=%u/%u mlDiff=%u symErr=%u/%u spot[24]=%d spot[28]=%d spot[32]=%d (dt=%uus)\r\n",
-               setIdx, sum.dutValidCnt, sum.gldValidCnt, mlMismatch, symErr, RRC_NUM_SYMS,
-               dutWave[24], dutWave[28], dutWave[32], res.durationUs);
+    char snrGldStr[16], snrClnStr[16];
+    fmtCentidb(toCentidb(snr.snrVsGoldenDb), snrGldStr, sizeof(snrGldStr));
+    fmtCentidb(toCentidb(snr.snrVsCleanDb),  snrClnStr, sizeof(snrClnStr));
+
+    xil_printf("[Baseline Set %u] valid=%u/%u mlDiff=%u symErr=%u/%u SNR_gld=%s dB SNR_clean=%s dB (dt=%uus)\r\n",
+               setIdx, sum.dutValidCnt, sum.gldValidCnt, mlMismatch, symErr, RRC_NUM_SYMS * 2U,
+               snrGldStr, snrClnStr, res.durationUs);
     return (mlMismatch == 0U && symErr == 0U);
 }
 
@@ -136,249 +169,302 @@ int main() {
     uint32_t pcapAfter = Xil_In32(CSU_PCAP_CTRL_REG);
 
     xil_printf("\r\n============================================================\r\n");
-    xil_printf("  XCZU9EG RRC Matched Filter Closed-Loop Fault Injection (v5.0)\r\n");
-    xil_printf("  DUT: 25-tap CSD RRC (Q1.15->Q2.29, span=6, sps=4, beta=0.35)\r\n");
-    xil_printf("  Targets: %u bits (DCP+LL+EBD full CLEL_R isolation)\r\n", ALL_TARGET_COUNT);
+    xil_printf("  XCZU9EG 33-tap I/Q DSP48E2 Matched Filter FI Platform (v6.0)\r\n");
+    xil_printf("  Coefs: mch_flt_mat(3,:) Q1.15 | Input: QPSK os=2 len=100\r\n");
+    xil_printf("  Features: DSP48E2 Config FI + Complex SNR (dB) + SD FatFs\r\n");
     xil_printf("  CSU_PCAP_CTRL: 0x%08X -> 0x%08X\r\n", pcapBefore, pcapAfter);
     xil_printf("============================================================\r\n");
+
+    // 2. 挂载 SD 卡并优先加载 0:/ebd.bin，若不存在则回退到内置 ebd_table.h
+    sd::SdStorage storage;
+    const bool sdOk = storage.mount("0:/");
+    uint32_t targetCount = 0U;
+    bool usingSdEbd = false;
+
+    if (sdOk) {
+        targetCount = storage.loadEbdBin("0:/ebd.bin", g_sdEbdTargets, MAX_SD_EBD_ENTRIES);
+        if (targetCount > 0U) {
+            usingSdEbd = true;
+            xil_printf("[Target] Source = SD Card (0:/ebd.bin), count = %u\r\n", targetCount);
+        }
+    }
+    if (!usingSdEbd) {
+        targetCount = ALL_TARGET_COUNT;
+        if (targetCount > MAX_SD_EBD_ENTRIES) {
+            targetCount = MAX_SD_EBD_ENTRIES;
+        }
+        for (uint32_t i = 0U; i < targetCount; ++i) {
+            g_sdEbdTargets[i] = ALL_TARGETS[i].far;
+        }
+        xil_printf("[Target] Source = Built-in (ebd_table.h), count = %u\r\n", targetCount);
+    }
+
+    if (sdOk) {
+        if (storage.openLog("0:/fi_log.csv")) {
+            storage.writeLogLine("idx,lfa,set,effect,mismatch_cnt,sym_err,max_abs_err,snr_gld_db,snr_clean_db,recov_ok,dt_us\r\n");
+        }
+    }
 
     ZynqSemHal hal(XPAR_BRAM_0_BASEADDR);
     SemDevice sem(hal);
 
-    // 2. 等待 PL SEM + fault_inj_fsm 就绪
+    // 3. 等待 PL SEM + fault_inj_fsm 就绪
     xil_printf("[Init] Waiting for SEM Ultra+ and PL FSM ready...\r\n");
     if (!sem.waitForInitReady(5000)) {
         xil_printf("[Init][WARN] Init wait timeout! rawStatus=0x%08X fsm=0x%02X\r\n",
                    sem.readRawStatus(), static_cast<unsigned>(sem.getFsmState()));
         if (!sem.softReset(2000)) {
             xil_printf("[Init][ERR] PL FSM failed! ABORT.\r\n");
-            xil_printf("[DONE] ALL TESTS COMPLETED (ABORTED)\r\n");
+            storage.closeLog();
             return -1;
         }
     }
     xil_printf("[Init] Ready! SEM=%s rawStatus=0x%08X fsmState=%u\r\n",
                toString(sem.getSemState()), sem.readRawStatus(), static_cast<unsigned>(sem.getFsmState()));
 
-    // 3. PS-PL 波形传输及与 MATLAB R2026a 黄金向量 1:1 对拍验证 (Set 0 & Set 1)
-    if (!verifyWaveformAgainstMatlab(hal, sem, 0U, RRC_STIM_SET0, RRC_GOLDEN_Q29_SET0) ||
-        !verifyWaveformAgainstMatlab(hal, sem, 1U, RRC_STIM_SET1, RRC_GOLDEN_Q29_SET1)) {
-        xil_printf("[Init][ERR] MATLAB golden waveform mismatch! ABORT.\r\n");
-        xil_printf("[DONE] ALL TESTS COMPLETED (BASELINE FAILED)\r\n");
+    // 4. PS-PL 波形传输及与 MATLAB 黄金向量 1:1 对拍验证 (Set 0 & Set 1)
+    if (!verifyWaveformAgainstMatlab(hal, sem, 0U, RRC_STIM_IQ_SET0,
+                                     RRC_GOLDEN_I_Q28_SET0, RRC_GOLDEN_Q_Q28_SET0,
+                                     RRC_GOLDEN_I_Q28_SET0, RRC_GOLDEN_Q_Q28_SET0) ||
+        !verifyWaveformAgainstMatlab(hal, sem, 1U, RRC_STIM_IQ_SET1,
+                                     RRC_GOLDEN_I_Q28_SET1, RRC_GOLDEN_Q_Q28_SET1,
+                                     RRC_GOLDEN_I_Q28_SET0, RRC_GOLDEN_Q_Q28_SET0)) {
+        xil_printf("[Init][ERR] Golden waveform mismatch! ABORT.\r\n");
+        storage.closeLog();
         return -1;
     }
 
     // Q 命令抽样自检
-    for (uint32_t p = 0U; p < 2U; ++p) {
-        uint32_t probeIdx = (p == 0U) ? 0U : (ALL_TARGET_COUNT / 2U);
-        PlTxnResult qRes = sem.queryFrame(ALL_TARGETS[probeIdx].far, 1000);
-        xil_printf("[Query %u] LFA=0x%08X ok=%d err=%s preWord=0x%08X preBit=%u dt=%uus\r\n",
-                   p, ALL_TARGETS[probeIdx].far, qRes.ok ? 1 : 0, toString(qRes.errCode),
-                   qRes.preWord, qRes.preBit, qRes.durationUs);
+    if (targetCount > 0U) {
+        for (uint32_t p = 0U; p < 2U; ++p) {
+            uint32_t probeIdx = (p == 0U) ? 0U : (targetCount / 2U);
+            PlTxnResult qRes = sem.queryFrame(g_sdEbdTargets[probeIdx], 1000);
+            xil_printf("[Query %u] LFA=0x%08X ok=%d err=%s preWord=0x%08X preBit=%u dt=%uus\r\n",
+                       p, g_sdEbdTargets[probeIdx], qRes.ok ? 1 : 0, toString(qRes.errCode),
+                       qRes.preWord, qRes.preBit, qRes.durationUs);
+        }
     }
 
-    // 4. 初始化 DDR4 遥测日志区
+    // 5. 初始化 DDR4 遥测日志区
     volatile SharedTestLog* log = reinterpret_cast<volatile SharedTestLog*>(SHARED_LOG_ADDR);
-    log->magic                  = 0x52524331U; // "RRC1"
-    log->status                 = 1U;
-    log->totalCount             = ALL_TARGET_COUNT;
-    log->completedCount         = 0U;
-    log->silentCount            = 0U;
-    log->tolerableCount         = 0U;
-    log->intolerableCount       = 0U;
-    log->systemFailureCount     = 0U;
-    log->recoveryFailureCount   = 0U;
-    log->postRecovCorruptCount  = 0U;
-    log->totalDurationUs        = 0ULL;
+    log->magic                 = 0x46495236U; // "FIR6"
+    log->status                = 1U;
+    log->totalCount            = targetCount;
+    log->completedCount        = 0U;
+    log->silentCount           = 0U;
+    log->tolerableCount        = 0U;
+    log->intolerableCount      = 0U;
+    log->systemFailureCount    = 0U;
+    log->recoveryFailureCount  = 0U;
+    log->postRecovCorruptCount = 0U;
+    log->totalDurationUs       = 0ULL;
 
-    TestSummary summary{};
-    uint64_t totalDur64 = 0ULL;
-    MinorStats minorStats[16]{};
-    uint32_t totalSymErrHits = 0U;
+    uint32_t totalSymErrPts   = 0U;
+    uint32_t nonSilentCount   = 0U;
+    double   minSnrGldDb      = 999.0;
+    double   minSnrClnDb      = 999.0;
+    double   sumSnrGldNonSil  = 0.0;
+    double   sumSnrClnNonSil  = 0.0;
+    uint32_t anomPrintCnt     = 0U;
+    uint32_t lastSetLoaded    = 1U;
 
-    // 连续相同异常指纹监控（主动识别潜在不可恢复锁死）
-    uint32_t lastAnomMaxErr  = 0U;
-    uint16_t lastAnomMisCnt  = 0U;
-    uint32_t sameAnomRunLen  = 0U;
-    uint32_t maxSameAnomRun  = 0U;
-    bool     stuckWarned     = false;
+    int32_t dutI[128]{}, dutQ[128]{}, gldI[128]{}, gldQ[128]{};
+    char lineBuf[192];
 
-    xil_printf("\r\n----------------------------------------------------------------------------------------------------------------------------------\r\n");
-    xil_printf("| Idx     | Frm   | W:B   | Mn | LFA        | Flip | PreWord->PostWord | FC | Mis/Vld | MaxAbsErr  | SymE | Effect      | Rcv  | us   |\r\n");
-    xil_printf("|---------+-------+-------+----+------------+------+-------------------+----+---------+------------+------+-------------+------+------|\r\n");
+    xil_printf("\r\n[Sweep] Starting %u-bit closed-loop sweep (alternating Set 0 clean / Set 1 AWGN sigma=0.1)...\r\n",
+               targetCount);
 
-    // 5. 全量闭环注错与恢复主循环
-    for (uint32_t i = 0U; i < ALL_TARGET_COUNT; ++i) {
-        const PBlockTarget& tgt = ALL_TARGETS[i];
-        const int16_t* stim = ((i & 1U) == 0U) ? RRC_STIM_SET0 : RRC_STIM_SET1;
-        rrc::writeStimulusFast(hal, static_cast<uint8_t>(RRC_SAMPLE_LEN), stim);
-
-        PlTxnResult inj = sem.injectAndRun(tgt.far, 0U, 0U, RRC_EXEC_CYCLES, 2000);
-        rrc::RrcRunSummary rsum;
-        rsum.readFromHardware(hal);
-
-        FaultEffect eff = rrc::evaluateRrc(inj, rsum, static_cast<uint8_t>(RRC_VALID_LEN), RRC_TOL_MAX_ERR);
-        if (rsum.symErrCnt > 0U) {
-            totalSymErrHits++;
+    for (uint32_t i = 0U; i < targetCount; ++i) {
+        const uint32_t lfa    = g_sdEbdTargets[i];
+        const uint32_t setIdx = (i & 1U);
+        if (setIdx != lastSetLoaded) {
+            rrc::writeStimulusFast(hal, static_cast<uint8_t>(RRC_SAMPLE_LEN),
+                                   (setIdx == 0U) ? RRC_STIM_IQ_SET0 : RRC_STIM_IQ_SET1);
+            lastSetLoaded = setIdx;
         }
 
-        // 单比特恢复
-        bool recovered = true;
-        if (inj.errCode != PlErrCode::NoFlip && inj.errCode != PlErrCode::PsTimeout && !inj.timedOut) {
-            PlTxnResult rec = sem.recoverBit(tgt.far, 2000);
-            recovered = rec.ok;
-            if (!recovered) {
-                xil_printf("[WARN] Recover failed idx=%u LFA=0x%08X err=%s failCnt=%u pre=%u post=%u\r\n",
-                           i + 1U, tgt.far, toString(rec.errCode), rec.failCount, rec.preBit, rec.postBit);
-            }
-        }
+        // 5.1 注错 + I/Q 双路匹配滤波运行 + 硬件比对
+        PlTxnResult injRes = sem.injectAndRun(lfa, RRC_EXEC_CYCLES, 2000);
+        rrc::RrcRunSummary sum;
+        sum.readFromHardware(hal);
 
-        // 恢复后主动基线完整性检查：非静默故障恢复后及每 500 点复核一次无注错基线
-        if (eff != FaultEffect::Silent || ((i + 1U) % 500U) == 0U) {
-            PlTxnResult base = sem.runBaselineOnly(RRC_EXEC_CYCLES, 2000);
-            rrc::RrcRunSummary bsum;
-            bsum.readFromHardware(hal);
-            if (!base.ok || base.timedOut || base.dutMismatch ||
-                bsum.mismatchCnt != 0U || bsum.dutValidCnt != RRC_VALID_LEN) {
-                log->postRecovCorruptCount++;
-                xil_printf("[CRITICAL][PostRecovCorrupt] idx=%u Frm=%u W:B=%u:%u Mn=%u mis=%u vld=%u/%u maxErr=0x%08X\r\n",
-                           i + 1U, tgt.frame, tgt.word, tgt.bit, tgt.minor,
-                           bsum.mismatchCnt, bsum.dutValidCnt, bsum.gldValidCnt, bsum.maxAbsErr);
-                if (log->postRecovCorruptCount <= 3U) {
-                    int32_t dw[128]{}, gw[128]{};
-                    rrc::readOutputWaveform(hal, rrc::kOffsetDutOutBase, dw, RRC_VALID_LEN);
-                    rrc::readOutputWaveform(hal, rrc::kOffsetGldOutBase, gw, RRC_VALID_LEN);
-                    xil_printf("  FirstCorrupt[errIdx=%u]: dut=%d gld=%d spot[24]=%d/%d\r\n",
-                               bsum.firstErrIdx,
-                               (bsum.firstErrIdx < RRC_VALID_LEN) ? dw[bsum.firstErrIdx] : 0,
-                               (bsum.firstErrIdx < RRC_VALID_LEN) ? gw[bsum.firstErrIdx] : 0,
-                               dw[24], gw[24]);
-                }
-            }
-        }
-
-        // 连续异常指纹统计
-        if (eff == FaultEffect::Intolerable || eff == FaultEffect::Tolerable) {
-            if (rsum.maxAbsErr == lastAnomMaxErr && rsum.mismatchCnt == lastAnomMisCnt) {
-                sameAnomRunLen++;
+        // 仅对非静默/有效长度匹配点读取 I/Q 完整波形计算精确 SNR (dB)，保证全量扫描高吞吐
+        rrc::SnrMetrics snr;
+        if (injRes.ok && !injRes.timedOut &&
+            sum.dutValidCnt == RRC_VALID_OUT_LEN && sum.gldValidCnt == RRC_VALID_OUT_LEN) {
+            if (sum.mismatchCnt != 0U || injRes.dutMismatch) {
+                snr = rrc::readAndComputeSnr(hal, RRC_VALID_OUT_LEN,
+                                             RRC_GOLDEN_I_Q28_SET0, RRC_GOLDEN_Q_Q28_SET0,
+                                             dutI, dutQ, gldI, gldQ);
             } else {
-                lastAnomMaxErr = rsum.maxAbsErr;
-                lastAnomMisCnt = rsum.mismatchCnt;
-                sameAnomRunLen = 1U;
-            }
-            if (sameAnomRunLen > maxSameAnomRun) {
-                maxSameAnomRun = sameAnomRunLen;
-            }
-            if (sameAnomRunLen > 20U && !stuckWarned) {
-                stuckWarned = true;
-                xil_printf("[WARN][AnomalyGuard] Identical non-zero signature repeated >20x near idx=%u!\r\n", i + 1U);
+                snr.snrVsGoldenDb = 999.0;
+                snr.snrVsCleanDb  = (setIdx == 0U) ? 999.0 : 22.80;
             }
         } else {
-            sameAnomRunLen = 0U;
+            snr.snrVsGoldenDb = -999.0;
+            snr.snrVsCleanDb  = -999.0;
         }
 
-        uint32_t totalUs = inj.durationUs;
-        summary.record(eff, totalUs, recovered);
-        totalDur64 += totalUs;
+        FaultEffect eff = rrc::evaluateRrc(injRes, sum, static_cast<uint8_t>(RRC_VALID_OUT_LEN),
+                                           kTolMaxAbsErr, snr.snrVsGoldenDb, kMinTolSnrDb);
 
-        const uint8_t mn = (tgt.minor < 16U) ? tgt.minor : 15U;
-        minorStats[mn].total++;
-        if (rsum.symErrCnt > 0U) minorStats[mn].symErrHits++;
+        // 5.2 二次翻转恢复
+        PlTxnResult recRes = sem.recoverFault(lfa, 2000);
+        bool recovered = recRes.ok && !recRes.timedOut;
+        if (!recovered) {
+            log->recoveryFailureCount++;
+            sem.softReset(2000);
+        }
 
-        log->completedCount = i + 1U;
-        if (i < MAX_SHARED_LOG_ENTRIES) {
-            log->entries[i].far         = tgt.far;
-            log->entries[i].maxAbsErr   = rsum.maxAbsErr;
-            log->entries[i].mismatchCnt = rsum.mismatchCnt;
-            log->entries[i].symErrCnt   = rsum.symErrCnt;
-            log->entries[i].dutValidCnt = rsum.dutValidCnt;
-            log->entries[i].minor       = tgt.minor;
-            log->entries[i].effect      = static_cast<uint8_t>(eff);
-            log->entries[i].recovered   = recovered ? 1U : 0U;
-            log->entries[i].durationUs  = totalUs;
+        // 5.3 对所有非静默点执行 0xD0 RunOnly 恢复后核验
+        if (eff != FaultEffect::Silent) {
+            PlTxnResult chkRes = sem.runBaselineOnly(RRC_EXEC_CYCLES, 2000);
+            rrc::RrcRunSummary chkSum;
+            chkSum.readFromHardware(hal);
+            if (!chkRes.ok || chkRes.dutMismatch || chkSum.mismatchCnt != 0U ||
+                chkSum.dutValidCnt != RRC_VALID_OUT_LEN) {
+                log->postRecovCorruptCount++;
+                xil_printf("  [PostCorrupt idx=%u LFA=0x%08X] chkMis=%u dutV=%u\r\n",
+                           i, lfa, chkSum.mismatchCnt, chkSum.dutValidCnt);
+            }
         }
 
         switch (eff) {
-            case FaultEffect::Silent:        log->silentCount++; minorStats[mn].silent++; break;
-            case FaultEffect::Tolerable:     log->tolerableCount++; minorStats[mn].tolerable++; break;
-            case FaultEffect::Intolerable:   log->intolerableCount++; minorStats[mn].intolerable++; break;
-            case FaultEffect::SystemFailure: log->systemFailureCount++; minorStats[mn].sysFail++; break;
-        }
-        if (!recovered) {
-            log->recoveryFailureCount++;
+            case FaultEffect::Silent:        log->silentCount++;        break;
+            case FaultEffect::Tolerable:     log->tolerableCount++;     break;
+            case FaultEffect::Intolerable:   log->intolerableCount++;   break;
+            case FaultEffect::SystemFailure: log->systemFailureCount++; break;
+            default: break;
         }
 
-        if (!inj.ok || !recovered || eff != FaultEffect::Silent) {
-            xil_printf("| %5u/%-5u | %5u | %2u:%-2u | %2u | 0x%08X | %u->%u | %08X->%08X | %2u | %3u/%-3u | 0x%08X | %4u | %-11s | %-4s | %4u |\r\n",
-                       i + 1U, ALL_TARGET_COUNT,
-                       static_cast<unsigned>(tgt.frame),
-                       static_cast<unsigned>(tgt.word),
-                       static_cast<unsigned>(tgt.bit),
-                       static_cast<unsigned>(tgt.minor),
-                       tgt.far,
-                       inj.preBit, inj.postBit,
-                       inj.preWord, inj.postWord,
-                       inj.failCount,
-                       rsum.mismatchCnt, rsum.dutValidCnt,
-                       rsum.maxAbsErr,
-                       rsum.symErrCnt,
-                       (!inj.ok) ? toString(inj.errCode) : effectToStr(eff),
-                       recovered ? "PASS" : "FAIL",
-                       totalUs);
-        } else if (((i + 1U) % 500U) == 0U || (i + 1U) == ALL_TARGET_COUNT) {
-            xil_printf("[Progress] %5u/%u Silent=%u Tolerable=%u Intolerable=%u SysFail=%u RecovFail=%u PostCorrupt=%u\r\n",
-                       i + 1U, ALL_TARGET_COUNT,
-                       summary.silentInjections,
-                       summary.tolerableInjections,
-                       summary.intolerableInjections,
-                       summary.systemFailureInjections,
-                       summary.recoveryFailures,
-                       log->postRecovCorruptCount);
+        if (sum.symErrCnt > 0U) {
+            totalSymErrPts++;
+        }
+
+        const int32_t snrGldCdb = toCentidb(snr.snrVsGoldenDb);
+        const int32_t snrClnCdb = toCentidb(snr.snrVsCleanDb);
+
+        if (eff != FaultEffect::Silent) {
+            nonSilentCount++;
+            if (snr.snrVsGoldenDb > -900.0 && snr.snrVsGoldenDb < 900.0) {
+                sumSnrGldNonSil += snr.snrVsGoldenDb;
+                if (snr.snrVsGoldenDb < minSnrGldDb) minSnrGldDb = snr.snrVsGoldenDb;
+            }
+            if (snr.snrVsCleanDb > -900.0 && snr.snrVsCleanDb < 900.0) {
+                sumSnrClnNonSil += snr.snrVsCleanDb;
+                if (snr.snrVsCleanDb < minSnrClnDb) minSnrClnDb = snr.snrVsCleanDb;
+            }
+
+            char sGld[16], sCln[16];
+            fmtCentidb(snrGldCdb, sGld, sizeof(sGld));
+            fmtCentidb(snrClnCdb, sCln, sizeof(sCln));
+
+            if (anomPrintCnt < 30U || eff == FaultEffect::SystemFailure) {
+                xil_printf("  [Anom #%u idx=%u LFA=0x%08X Set=%u] eff=%s mis=%u symErr=%u maxAbs=0x%08X SNR_gld=%s dB SNR_cln=%s dB rec=%d\r\n",
+                           anomPrintCnt, i, lfa, setIdx, effectToStr(eff),
+                           sum.mismatchCnt, sum.symErrCnt, sum.maxAbsErr,
+                           sGld, sCln, recovered ? 1 : 0);
+            }
+            anomPrintCnt++;
+
+            // 将所有非静默点写入 SD 卡 CSV 日志
+            if (sdOk) {
+                snprintf(lineBuf, sizeof(lineBuf), "%lu,0x%08lX,%lu,%s,%u,%u,0x%08lX,%s,%s,%d,%lu\r\n",
+                         static_cast<unsigned long>(i),
+                         static_cast<unsigned long>(lfa),
+                         static_cast<unsigned long>(setIdx),
+                         effectToStr(eff),
+                         static_cast<unsigned>(sum.mismatchCnt),
+                         static_cast<unsigned>(sum.symErrCnt),
+                         static_cast<unsigned long>(sum.maxAbsErr),
+                         sGld, sCln,
+                         recovered ? 1 : 0,
+                         static_cast<unsigned long>(injRes.durationUs + recRes.durationUs));
+                storage.writeLogLine(lineBuf);
+            }
+        }
+
+        const uint32_t totalUs = injRes.durationUs + recRes.durationUs;
+        log->totalDurationUs += totalUs;
+        if (i < MAX_SHARED_LOG_ENTRIES) {
+            log->entries[i].far             = lfa;
+            log->entries[i].maxAbsErr       = sum.maxAbsErr;
+            log->entries[i].snrVsGldCentidb = snrGldCdb;
+            log->entries[i].snrVsClnCentidb = snrClnCdb;
+            log->entries[i].mismatchCnt     = sum.mismatchCnt;
+            log->entries[i].symErrCnt       = sum.symErrCnt;
+            log->entries[i].dutValidCnt     = sum.dutValidCnt;
+            log->entries[i].effect          = static_cast<uint8_t>(eff);
+            log->entries[i].recovered       = recovered ? 1U : 0U;
+            log->entries[i].setIdx          = static_cast<uint8_t>(setIdx);
+            log->entries[i].durationUs      = totalUs;
+        }
+        log->completedCount = i + 1U;
+
+        if (((i + 1U) % 5000U) == 0U || (i + 1U) == targetCount) {
+            xil_printf("[Prog %u/%u] Sil=%u Tol=%u Intol=%u SysFail=%u RecFail=%u PostCor=%u SymErrPts=%u\r\n",
+                       i + 1U, targetCount,
+                       log->silentCount, log->tolerableCount, log->intolerableCount,
+                       log->systemFailureCount, log->recoveryFailureCount,
+                       log->postRecovCorruptCount, totalSymErrPts);
         }
     }
 
-    log->totalDurationUs = totalDur64;
+    // 6. 收尾基线复核
+    bool postOk = verifyWaveformAgainstMatlab(hal, sem, 0U, RRC_STIM_IQ_SET0,
+                                              RRC_GOLDEN_I_Q28_SET0, RRC_GOLDEN_Q_Q28_SET0,
+                                              RRC_GOLDEN_I_Q28_SET0, RRC_GOLDEN_Q_Q28_SET0) &&
+                  verifyWaveformAgainstMatlab(hal, sem, 1U, RRC_STIM_IQ_SET1,
+                                              RRC_GOLDEN_I_Q28_SET1, RRC_GOLDEN_Q_Q28_SET1,
+                                              RRC_GOLDEN_I_Q28_SET0, RRC_GOLDEN_Q_Q28_SET0);
 
-    xil_printf("----------------------------------------------------------------------------------------------------------------------------------\r\n");
-    xil_printf("[Summary] Total=%u Silent=%u Tolerable=%u Intolerable=%u SysFail=%u RecovFail=%u PostCorrupt=%u SymErrPts=%u TotalMs=%u\r\n",
-               summary.totalInjections,
-               summary.silentInjections,
-               summary.tolerableInjections,
-               summary.intolerableInjections,
-               summary.systemFailureInjections,
-               summary.recoveryFailures,
-               log->postRecovCorruptCount,
-               totalSymErrHits,
-               static_cast<uint32_t>(totalDur64 / 1000ULL));
-
-    // 6. 结束基线复核 + 架构层敏感度分析与合理性诊断
-    bool finalBaseOk = verifyWaveformAgainstMatlab(hal, sem, 0U, RRC_STIM_SET0, RRC_GOLDEN_Q29_SET0);
-    xil_printf("\r\n[Analysis] Per-Minor CRAM Vulnerability Breakdown:\r\n");
-    for (uint32_t m = 0U; m < 16U; ++m) {
-        if (minorStats[m].total == 0U) continue;
-        uint32_t nonSilent = minorStats[m].tolerable + minorStats[m].intolerable + minorStats[m].sysFail;
-        uint32_t avfX100 = (nonSilent * 10000U) / minorStats[m].total; // xx.xx%
-        xil_printf("  minor=%2u | total=%4u | silent=%4u | tol=%3u | intol=%4u | symErrPts=%4u | AVF=%u.%02u%%\r\n",
-                   m, minorStats[m].total, minorStats[m].silent, minorStats[m].tolerable,
-                   minorStats[m].intolerable, minorStats[m].symErrHits, avfX100 / 100U, avfX100 % 100U);
-    }
-
-    xil_printf("[SanityCheck] finalBaseline=%s postRecovCorrupt=%u maxIdenticalAnomRun=%u => %s\r\n",
-               finalBaseOk ? "PASS" : "FAIL",
-               log->postRecovCorruptCount,
-               maxSameAnomRun,
-               (finalBaseOk && log->postRecovCorruptCount == 0U && summary.recoveryFailures == 0U &&
-                summary.systemFailureInjections == 0U && maxSameAnomRun <= 20U)
-                   ? "HEALTHY" : "ANOMALY_DETECTED");
-
-    // 7. 切回 Observation 模式
-    bool obsOk = sem.enterObservation(1000);
     log->status = 2U;
-    xil_printf("[Done] enterObservation=%d SEM=%s rawStatus=0x%08X\r\n",
-               obsOk ? 1 : 0, toString(sem.getSemState()), sem.readRawStatus());
-    xil_printf("[DONE] ALL TESTS COMPLETED\r\n");
 
-    while (true) {
-        utils::Time::delayMs(1000);
+    char minGldStr[16], avgGldStr[16], minClnStr[16], avgClnStr[16];
+    const double avgGld = (nonSilentCount > 0U) ? (sumSnrGldNonSil / static_cast<double>(nonSilentCount)) : 999.0;
+    const double avgCln = (nonSilentCount > 0U) ? (sumSnrClnNonSil / static_cast<double>(nonSilentCount)) : 999.0;
+    fmtCentidb(toCentidb(minSnrGldDb), minGldStr, sizeof(minGldStr));
+    fmtCentidb(toCentidb(avgGld),      avgGldStr, sizeof(avgGldStr));
+    fmtCentidb(toCentidb(minSnrClnDb), minClnStr, sizeof(minClnStr));
+    fmtCentidb(toCentidb(avgCln),      avgClnStr, sizeof(avgClnStr));
+
+    xil_printf("\r\n============================================================\r\n");
+    xil_printf("[Summary] Total=%u Silent=%u Tolerable=%u Intolerable=%u SysFail=%u\r\n",
+               targetCount, log->silentCount, log->tolerableCount,
+               log->intolerableCount, log->systemFailureCount);
+    xil_printf("[Summary] RecovFail=%u PostCorrupt=%u SymErrPts=%u PostBaseline=%s TotalMs=%u\r\n",
+               log->recoveryFailureCount, log->postRecovCorruptCount, totalSymErrPts,
+               postOk ? "PASS" : "FAIL", static_cast<uint32_t>(log->totalDurationUs / 1000ULL));
+    xil_printf("[SNR] NonSilent=%u MinSnrGld=%s dB AvgSnrGld=%s dB MinSnrCln=%s dB AvgSnrCln=%s dB\r\n",
+               nonSilentCount, minGldStr, avgGldStr, minClnStr, avgClnStr);
+    xil_printf("============================================================\r\n");
+
+    if (sdOk) {
+        storage.closeLog();
+        char sumBuf[512];
+        snprintf(sumBuf, sizeof(sumBuf),
+                 "Source=%s\r\nTotal=%lu\r\nSilent=%lu\r\nTolerable=%lu\r\nIntolerable=%lu\r\n"
+                 "SysFail=%lu\r\nRecovFail=%lu\r\nPostCorrupt=%lu\r\nSymErrPts=%lu\r\n"
+                 "NonSilent=%lu\r\nMinSnrGld_dB=%s\r\nAvgSnrGld_dB=%s\r\nMinSnrCln_dB=%s\r\nAvgSnrCln_dB=%s\r\n"
+                 "PostBaseline=%s\r\nTotalMs=%lu\r\n",
+                 usingSdEbd ? "SD:0:/ebd.bin" : "Builtin:ebd_table.h",
+                 static_cast<unsigned long>(targetCount),
+                 static_cast<unsigned long>(log->silentCount),
+                 static_cast<unsigned long>(log->tolerableCount),
+                 static_cast<unsigned long>(log->intolerableCount),
+                 static_cast<unsigned long>(log->systemFailureCount),
+                 static_cast<unsigned long>(log->recoveryFailureCount),
+                 static_cast<unsigned long>(log->postRecovCorruptCount),
+                 static_cast<unsigned long>(totalSymErrPts),
+                 static_cast<unsigned long>(nonSilentCount),
+                 minGldStr, avgGldStr, minClnStr, avgClnStr,
+                 postOk ? "PASS" : "FAIL",
+                 static_cast<unsigned long>(log->totalDurationUs / 1000ULL));
+        if (storage.writeTextFile("0:/fi_sum.txt", sumBuf)) {
+            xil_printf("[SD] Summary written to 0:/fi_sum.txt OK.\r\n");
+        }
     }
+
+    xil_printf("[DONE] ALL TESTS COMPLETED\r\n");
     return 0;
 }

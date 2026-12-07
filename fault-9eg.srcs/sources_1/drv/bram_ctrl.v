@@ -23,9 +23,11 @@
  *        0x004C (RO): rrc_sym_err_cnt  ({16'b0, sym_err_cnt[15:0]} 符号判决误码次数)
  *        0x0100 (RW): rrc_len_cfg      ({16'b0, flush_len[7:0], sample_len[7:0]})
  *        0x0104 (RW): rrc_sym_cfg      ({8'b0, num_syms[7:0], sym_step[7:0], sym_offset[7:0]})
- *        0x0200..0x03FC (RW): stim_mem[0:127]    (sfix16_En15 激励波形)
- *        0x0400..0x05FC (RO): dut_out_mem[0:127] (sfix32_En29 DUT 滤波输出序列)
- *        0x0600..0x07FC (RO): gld_out_mem[0:127] (sfix32_En29 Golden 滤波输出序列)
+ *        0x0200..0x03FC (RW): stim_mem[0:127]       ({I_Q14[15:0], Q_Q14[15:0]} 复数激励波形)
+ *        0x0400..0x05FC (RO): dut_out_i_mem[0:127]  (sfix32_En28 DUT I路滤波输出序列)
+ *        0x0600..0x07FC (RO): gld_out_i_mem[0:127]  (sfix32_En28 Golden I路滤波输出序列)
+ *        0x0800..0x09FC (RO): dut_out_q_mem[0:127]  (sfix32_En28 DUT Q路滤波输出序列)
+ *        0x0A00..0x0BFC (RO): gld_out_q_mem[0:127]  (sfix32_En28 Golden Q路滤波输出序列)
  */
 module bram_ctrl (
     input  wire        rst,
@@ -59,9 +61,9 @@ module bram_ctrl (
     output wire [ 7:0] rrc_sym_step,
     output wire [ 7:0] rrc_num_syms,
     input  wire [ 6:0] rrc_dut_stim_idx,
-    output wire signed [15:0] rrc_dut_stim_sample,
+    output wire [31:0] rrc_dut_stim_iq,
     input  wire [ 6:0] rrc_gld_stim_idx,
-    output wire signed [15:0] rrc_gld_stim_sample,
+    output wire [31:0] rrc_gld_stim_iq,
 
     /* RRC 比对摘要与输出波形读端口 */
     input  wire [15:0] rrc_mismatch_cnt,
@@ -71,8 +73,10 @@ module bram_ctrl (
     input  wire [31:0] rrc_max_abs_err,
     input  wire [15:0] rrc_sym_err_cnt,
     output wire [ 6:0] rrc_ps_out_rd_addr,
-    input  wire [31:0] rrc_ps_dut_out_rdata,
-    input  wire [31:0] rrc_ps_gld_out_rdata,
+    input  wire [31:0] rrc_ps_dut_out_i_rdata,
+    input  wire [31:0] rrc_ps_gld_out_i_rdata,
+    input  wire [31:0] rrc_ps_dut_out_q_rdata,
+    input  wire [31:0] rrc_ps_gld_out_q_rdata,
 
     /* 状态机反馈、回读与计算结果 */
     input  wire [ 3:0] fsm_status,
@@ -91,16 +95,16 @@ module bram_ctrl (
 );
 
     reg [31:0] data_out_reg;
-    reg [ 1:0] rd_sel_d1;
+    reg [ 2:0] rd_sel_d1;
     reg [31:0] registers [0:31];
 
-    // 激励样本区 (0x0200..0x03FC, 128 x 16-bit)
-    (* ram_style = "distributed" *) reg signed [15:0] stim_mem [0:127];
+    // 激励样本区 (0x0200..0x03FC, 128 x 32-bit = {I[15:0], Q[15:0]})
+    (* ram_style = "distributed" *) reg [31:0] stim_mem [0:127];
 
     integer i;
     initial begin
         for (i = 0; i < 128; i = i + 1) begin
-            stim_mem[i] = 16'sd0;
+            stim_mem[i] = 32'd0;
         end
     end
 
@@ -129,28 +133,30 @@ module bram_ctrl (
     assign rrc_sym_step     = registers[RRC_SYM_CFG][15:8];
     assign rrc_num_syms     = registers[RRC_SYM_CFG][23:16];
 
-    assign rrc_dut_stim_sample = stim_mem[rrc_dut_stim_idx];
-    assign rrc_gld_stim_sample = stim_mem[rrc_gld_stim_idx];
-    assign rrc_ps_out_rd_addr  = addr[8:2];
+    assign rrc_dut_stim_iq    = stim_mem[rrc_dut_stim_idx];
+    assign rrc_gld_stim_iq    = stim_mem[rrc_gld_stim_idx];
+    assign rrc_ps_out_rd_addr = addr[8:2];
 
-    assign data_out = (rd_sel_d1 == 2'd1) ? rrc_ps_dut_out_rdata :
-                      (rd_sel_d1 == 2'd2) ? rrc_ps_gld_out_rdata : data_out_reg;
+    assign data_out = (rd_sel_d1 == 3'd1) ? rrc_ps_dut_out_i_rdata :
+                      (rd_sel_d1 == 3'd2) ? rrc_ps_gld_out_i_rdata :
+                      (rd_sel_d1 == 3'd3) ? rrc_ps_dut_out_q_rdata :
+                      (rd_sel_d1 == 3'd4) ? rrc_ps_gld_out_q_rdata : data_out_reg;
 
     always @(posedge clk) begin
         if (rst) begin
             for (i = 0; i < 32; i = i + 1) begin
                 registers[i] <= 32'H0000_0000;
             end
-            registers[RRC_LEN_CFG]     <= 32'H0000_2040; // flush=32, sample=64
-            registers[RRC_SYM_CFG]     <= 32'H000A_0418; // num_syms=10, step=4, offset=24
-            registers[DUT_EXEC_CYCLES] <= 32'd114;
+            registers[RRC_LEN_CFG]     <= 32'H0000_1C64; // flush=28, sample=100
+            registers[RRC_SYM_CFG]     <= 32'H0022_0220; // num_syms=34, step=2, offset=32
+            registers[DUT_EXEC_CYCLES] <= 32'd136;
             data_out_reg               <= 32'H0000_0000;
-            rd_sel_d1                  <= 2'd0;
+            rd_sel_d1                  <= 3'd0;
         end else begin
-            rd_sel_d1 <= 2'd0;
+            rd_sel_d1 <= 3'd0;
             if (en == 1'b1 && we == 4'HF) begin
                 if (addr[12:9] == 4'h1) begin
-                    stim_mem[addr[8:2]] <= data_in[15:0];
+                    stim_mem[addr[8:2]] <= data_in;
                 end else begin
                     case (addr)
                         13'H0000: registers[SEM_COMMAND_ADDR] <= data_in;
@@ -170,11 +176,15 @@ module bram_ctrl (
                 end
             end else if (en == 1'b1 && we == 4'H0) begin
                 if (addr[12:9] == 4'h1) begin
-                    data_out_reg <= {{16{stim_mem[addr[8:2]][15]}}, stim_mem[addr[8:2]]};
+                    data_out_reg <= stim_mem[addr[8:2]];
                 end else if (addr[12:9] == 4'h2) begin
-                    rd_sel_d1 <= 2'd1;
+                    rd_sel_d1 <= 3'd1;
                 end else if (addr[12:9] == 4'h3) begin
-                    rd_sel_d1 <= 2'd2;
+                    rd_sel_d1 <= 3'd2;
+                end else if (addr[12:9] == 4'h4) begin
+                    rd_sel_d1 <= 3'd3;
+                end else if (addr[12:9] == 4'h5) begin
+                    rd_sel_d1 <= 3'd4;
                 end else begin
                     case (addr)
                         13'H0000: data_out_reg <= registers[SEM_COMMAND_ADDR];
