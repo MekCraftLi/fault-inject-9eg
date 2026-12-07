@@ -24,7 +24,7 @@ def main():
     adder_bits = []
     with open(ll_path, "r", encoding="utf-8", errors="replace") as f:
         for line in f:
-            if "dut_inst" not in line:
+            if "Net=dut_inst/" not in line:
                 continue
             m = re.search(
                 r"Bit\s+(\d+)\s+0x[0-9a-fA-F]+\s+\d+\s+\w+\s+\d+\s+Block=(\S+)\s+Latch=(\S+)\s+Net=(\S+)",

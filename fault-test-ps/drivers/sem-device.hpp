@@ -188,6 +188,10 @@ public:
         return executeCmd(lfa, SemCmd::Recover, timeoutMs);
     }
 
+    PlTxnResult runBaselineOnly(uint32_t execCycles = 114, uint32_t timeoutMs = 2000) {
+        return executeCmd(0U, SemCmd::RunOnly, timeoutMs, true, 0U, 0U, execCycles);
+    }
+
     // 兼容旧版调用接口
     bool trigger(uint32_t lfaAddress, SemCmd cmd = SemCmd::InjectErr) {
         PlTxnResult r = executeCmd(lfaAddress, cmd, 2000, cmd == SemCmd::InjectErr, 0x12345678U, 0x87654321U, 10);

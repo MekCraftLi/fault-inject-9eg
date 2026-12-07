@@ -27,6 +27,7 @@ module dut_runner #(
     output reg  [31:0] o_eff_cycles,
     input  wire        i_dut_done,
     input  wire        i_golden_done,
+    input  wire        i_extra_mismatch,
     input  wire [31:0] i_dut_raw_res,
     input  wire [31:0] i_golden_raw_res
 );
@@ -75,7 +76,7 @@ module dut_runner #(
                     o_run_clk_en <= 1'b0;
                     timeout_cnt  <= 32'd0;
                     if (has_new_req) begin
-                        o_eff_cycles     <= (i_exec_cycles == 32'd0) ? 32'd10 : i_exec_cycles;
+                        o_eff_cycles     <= (i_exec_cycles == 32'd0) ? 32'd114 : i_exec_cycles;
                         dut_done_seen    <= 1'b0;
                         golden_done_seen <= 1'b0;
                         dut_res_latch    <= 32'd0;
@@ -130,7 +131,7 @@ module dut_runner #(
                 end
 
                 R_DONE: begin
-                    o_mismatch   <= (o_dut_result != o_golden_result);
+                    o_mismatch   <= (o_dut_result != o_golden_result) | i_extra_mismatch;
                     o_ack_toggle <= i_req_toggle;
                     state        <= R_IDLE;
                 end

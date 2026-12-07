@@ -69,6 +69,7 @@ enum class SemCmd : uint8_t {
     InjectErr   = 0xC0, // 注错闭环: Pre-Q -> N 注错(失败重试) -> Post-Q -> 运行 DUT & Golden
     InjectRun   = 0xC0, // InjectErr 别名
     Recover     = 0xC1, // 恢复闭环: Pre-Q -> N 翻转恢复(失败重试) -> Post-Q (不跑 DUT)
+    RunOnly     = 0xD0, // 仅运行 DUT & Golden (无注错，用于黄金基线与恢复后完整性自检)
     Idle        = 0xE0, // 切换至 Idle 空闲模式
 };
 

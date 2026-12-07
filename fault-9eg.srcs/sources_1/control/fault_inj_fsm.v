@@ -185,6 +185,10 @@ module fault_inj_fsm #(
                                 o_qry_req_toggle <= ~o_qry_req_toggle;
                                 o_sem_fsm_state  <= S_PRE_READ;
                             end
+                            8'hD0: begin // 仅执行 DUT 与 Golden 对比 (不注错，用于基线校验与恢复后完整性检查)
+                                o_dut_req_toggle <= ~o_dut_req_toggle;
+                                o_sem_fsm_state  <= S_RUN_DUT;
+                            end
                             8'hA0, 8'hE0: begin // 切 Observation / Idle 模式
                                 o_cmd_opcode     <= i_ps_opcode;
                                 o_cmd_lfa        <= 32'd0;

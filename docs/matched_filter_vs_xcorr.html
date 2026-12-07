@@ -1,0 +1,1041 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>滑动互相关 vs 匹配滤波器 — 交互式原理动画</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --panel-border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --amber: #f59e0b;
+      --green: #10b981;
+      --red: #f43f5e;
+      --purple: #a78bfa;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 18px 22px 28px;
+    }
+
+    .container {
+      max-width: 1220px;
+      margin: 0 auto;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+
+    .title-block h1 {
+      font-size: 1.38rem;
+      font-weight: 700;
+      letter-spacing: 0.2px;
+      color: #f8fafc;
+    }
+
+    .title-block p {
+      font-size: 0.88rem;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .mode-tabs {
+      display: flex;
+      background: var(--panel);
+      border: 1px solid var(--panel-border);
+      border-radius: 10px;
+      padding: 4px;
+      gap: 4px;
+    }
+
+    .mode-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 8px 14px;
+      border-radius: 7px;
+      cursor: pointer;
+      font-size: 0.88rem;
+      font-weight: 600;
+      transition: all 0.18s ease;
+    }
+
+    .mode-btn:hover {
+      color: #f8fafc;
+    }
+
+    .mode-btn.active {
+      background: var(--accent);
+      color: #082f49;
+      box-shadow: 0 2px 8px rgba(56, 189, 248, 0.3);
+    }
+
+    .explain-banner {
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.1), rgba(167, 139, 250, 0.08));
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      border-radius: 10px;
+      padding: 12px 16px;
+      margin-bottom: 14px;
+      font-size: 0.9rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .explain-banner strong {
+      color: #7dd3fc;
+    }
+
+    .controls-card {
+      background: var(--panel);
+      border: 1px solid var(--panel-border);
+      border-radius: 12px;
+      padding: 12px 16px;
+      margin-bottom: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px 22px;
+    }
+
+    .btn-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    button.ctrl {
+      background: #334155;
+      color: #f8fafc;
+      border: 1px solid #475569;
+      border-radius: 7px;
+      padding: 6px 12px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+
+    button.ctrl:hover {
+      background: #475569;
+    }
+
+    button.ctrl.primary {
+      background: var(--green);
+      border-color: var(--green);
+      color: #022c22;
+    }
+
+    button.ctrl.primary:hover {
+      background: #34d399;
+    }
+
+    .slider-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.84rem;
+      color: #cbd5e1;
+    }
+
+    .slider-item input[type="range"] {
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    .slider-val {
+      min-width: 52px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .checkbox-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.84rem;
+      color: #cbd5e1;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .checkbox-item input {
+      accent-color: var(--purple);
+      width: 15px;
+      height: 15px;
+      cursor: pointer;
+    }
+
+    .viz-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 12px;
+    }
+
+    .viz-card {
+      background: var(--panel);
+      border: 1px solid var(--panel-border);
+      border-radius: 12px;
+      padding: 12px 14px 10px;
+    }
+
+    .viz-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .viz-title {
+      font-size: 0.92rem;
+      font-weight: 600;
+      color: #f1f5f9;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .badge {
+      font-size: 0.74rem;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+
+    .badge-blue { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; }
+    .badge-amber { background: rgba(245, 158, 11, 0.16); color: #fcd34d; }
+    .badge-green { background: rgba(16, 185, 129, 0.16); color: #6ee7b7; }
+
+    .legend {
+      display: flex;
+      gap: 14px;
+      font-size: 0.78rem;
+      color: var(--muted);
+      flex-wrap: wrap;
+    }
+
+    .legend-item {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+
+    .line-swatch {
+      width: 16px;
+      height: 3px;
+      border-radius: 2px;
+      display: inline-block;
+    }
+
+    .mid-row {
+      display: grid;
+      grid-template-columns: 1fr 270px;
+      gap: 12px;
+      align-items: stretch;
+    }
+
+    @media (max-width: 860px) {
+      .mid-row {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .math-card {
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .math-label {
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+
+    .math-formula {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.86rem;
+      color: #cbd5e1;
+      margin: 4px 0 8px;
+    }
+
+    .math-value {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 2rem;
+      font-weight: 700;
+      letter-spacing: -0.5px;
+    }
+
+    .math-hint {
+      font-size: 0.8rem;
+      color: #94a3b8;
+      margin-top: 6px;
+      min-height: 36px;
+    }
+
+    canvas {
+      width: 100%;
+      display: block;
+      border-radius: 8px;
+      background: #0b1220;
+    }
+
+    .symbol-strip {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px dashed #334155;
+      font-size: 0.8rem;
+    }
+
+    .sym-chip {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      padding: 2px 7px;
+      border-radius: 5px;
+      border: 1px solid #334155;
+      background: #0f172a;
+      color: #94a3b8;
+      transition: all 0.2s;
+    }
+
+    .sym-chip.pos {
+      border-color: rgba(16, 185, 129, 0.55);
+      background: rgba(16, 185, 129, 0.14);
+      color: #6ee7b7;
+    }
+
+    .sym-chip.neg {
+      border-color: rgba(244, 63, 94, 0.55);
+      background: rgba(244, 63, 94, 0.14);
+      color: #fda4af;
+    }
+
+    .sym-chip.err {
+      box-shadow: 0 0 0 2px #facc15;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="title-block">
+        <h1>滑动互相关 vs 匹配滤波器（25-tap RRC 实时动画）</h1>
+        <p>使用与工程一致的 25 抽头根升余弦脉冲（α = 0.35, sps = 4），直观对比“找唯一序列位置”与“连续提取未知符号极性”</p>
+      </div>
+      <div class="mode-tabs">
+        <button class="mode-btn active" id="btnModeSearch">模式 1：互相关搜索（找位置）</button>
+        <button class="mode-btn" id="btnModeFilter">模式 2：RRC 匹配滤波（解调符号）</button>
+      </div>
+    </header>
+
+    <div class="explain-banner" id="explainBanner">
+      <div>
+        <strong>当前视角 — 互相关搜索：</strong>
+        未知时刻出现了一段 <strong>唯一确定的参考脉冲</strong>。模板窗口一路向右滑动做内积，只有在与目标完全对齐的那一瞬间，所有正负样点同向叠加，冲出最高相关峰。
+      </div>
+    </div>
+
+    <div class="controls-card">
+      <div class="btn-group">
+        <button class="ctrl primary" id="btnPlayPause">暂停</button>
+        <button class="ctrl" id="btnStepBack">◀ 单步</button>
+        <button class="ctrl" id="btnStepFwd">单步 ▶</button>
+        <button class="ctrl" id="btnReset">重置到起点</button>
+        <button class="ctrl" id="btnNewData" style="display:none;">随机新符号</button>
+      </div>
+
+      <div class="slider-item">
+        <span>窗口位置 n:</span>
+        <input type="range" id="sliderPos" min="0" max="100" value="0" style="width:150px;" />
+        <span class="slider-val" id="valPos">0</span>
+      </div>
+
+      <div class="slider-item">
+        <span>噪声强度:</span>
+        <input type="range" id="sliderNoise" min="0" max="1.2" step="0.05" value="0.25" style="width:110px;" />
+        <span class="slider-val" id="valNoise">σ=0.25</span>
+      </div>
+
+      <div class="slider-item">
+        <span>速度:</span>
+        <input type="range" id="sliderSpeed" min="1" max="10" step="1" value="5" style="width:85px;" />
+      </div>
+
+      <label class="checkbox-item" id="chkSubpulsesWrap" style="display:none;">
+        <input type="checkbox" id="chkSubpulses" checked />
+        <span>显示叠加前的独立子脉冲（看清时域交叠）</span>
+      </label>
+    </div>
+
+    <div class="viz-grid">
+      <!-- 图1：输入信号 + 滑动模板 -->
+      <div class="viz-card">
+        <div class="viz-header">
+          <div class="viz-title">
+            <span>① 接收信号 x[m] 与滑动模板窗 h[n - m]</span>
+            <span class="badge badge-amber">模板固定：25-tap RRC</span>
+          </div>
+          <div class="legend">
+            <span class="legend-item"><span class="line-swatch" style="background:#38bdf8;"></span>接收含噪信号 x[m]</span>
+            <span class="legend-item"><span class="line-swatch" style="background:#f59e0b;"></span>滑动模板 h[n-m]</span>
+            <span class="legend-item" id="legendSub" style="display:none;"><span class="line-swatch" style="background:#a78bfa; opacity:0.8;"></span>各符号独立脉冲</span>
+          </div>
+        </div>
+        <canvas id="canvasTop" height="210"></canvas>
+      </div>
+
+      <!-- 图2：逐点乘积 + 实时累加结果 -->
+      <div class="viz-card">
+        <div class="viz-header">
+          <div class="viz-title">
+            <span>② 滑窗内逐点相乘贡献：x[m] · h[n - m]</span>
+            <span class="badge badge-blue">为什么对齐时会产生峰值？</span>
+          </div>
+          <div class="legend">
+            <span class="legend-item"><span class="dot" style="background:#10b981;"></span>正贡献 (+)</span>
+            <span class="legend-item"><span class="dot" style="background:#f43f5e;"></span>负贡献 (-)</span>
+          </div>
+        </div>
+        <div class="mid-row">
+          <canvas id="canvasMid" height="165"></canvas>
+          <div class="math-card">
+            <div>
+              <div class="math-label">当前时刻内积（卷积 / 互相关输出）</div>
+              <div class="math-formula">y[n] = Σ x[m] · h[n - m]</div>
+            </div>
+            <div class="math-value" id="mathOutput" style="color:#38bdf8;">+0.000</div>
+            <div class="math-hint" id="mathHint">当模板与信号形状一致时，正负样点同号相乘全变为正值。</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 图3：输出波形与结果 -->
+      <div class="viz-card">
+        <div class="viz-header">
+          <div class="viz-title">
+            <span id="botTitle">③ 互相关输出波形 y[n]（寻找最大峰值位置）</span>
+            <span class="badge badge-green" id="botBadge">最大 SNR 准则</span>
+          </div>
+          <div class="legend" id="botLegend">
+            <span class="legend-item"><span class="line-swatch" style="background:#10b981;"></span>输出波形 y[n]</span>
+            <span class="legend-item"><span class="dot" style="background:#facc15;"></span>检测峰值</span>
+          </div>
+        </div>
+        <canvas id="canvasBot" height="190"></canvas>
+        <div class="symbol-strip" id="symbolStrip" style="display:none;"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 1. 生成与工程完全一致的 25-tap RRC 系数 (alpha=0.35, span=6, sps=4)
+    // =========================================================================
+    function generateRRC(alpha = 0.35, span = 6, sps = 4) {
+      const N = span * sps + 1; // 25 taps
+      const half = (N - 1) / 2;
+      const h = new Array(N);
+      for (let i = 0; i < N; i++) {
+        const t = (i - half) / sps;
+        if (Math.abs(t) < 1e-9) {
+          h[i] = 1 - alpha + (4 * alpha) / Math.PI;
+        } else if (Math.abs(Math.abs(t) - 1 / (4 * alpha)) < 1e-6) {
+          h[i] = (alpha / Math.SQRT2) * (
+            (1 + 2 / Math.PI) * Math.sin(Math.PI / (4 * alpha)) +
+            (1 - 2 / Math.PI) * Math.cos(Math.PI / (4 * alpha))
+          );
+        } else {
+          const num = Math.sin(Math.PI * t * (1 - alpha)) + 4 * alpha * t * Math.cos(Math.PI * t * (1 + alpha));
+          const den = Math.PI * t * (1 - Math.pow(4 * alpha * t, 2));
+          h[i] = num / den;
+        }
+      }
+      // 单位能量归一化，使无噪声完全对齐时输出峰值恰好为 ±1.0
+      const norm = Math.sqrt(h.reduce((acc, v) => acc + v * v, 0));
+      return h.map(v => v / norm);
+    }
+
+    const SPS = 4;
+    const TAPS = 25;
+    const HALF_TAPS = 12;
+    const SIG_LEN = 96;
+    const RRC = generateRRC(0.35, 6, SPS);
+
+    // 固定随机种子噪声，便于调节噪声强度时平稳对比同一信号
+    function seededNoise(len) {
+      let s = 20261207;
+      const arr = new Array(len);
+      for (let i = 0; i < len; i++) {
+        // Box-Muller using LCG
+        s = (s * 1664525 + 1013904223) >>> 0;
+        const u1 = Math.max(1e-6, s / 4294967296);
+        s = (s * 1664525 + 1013904223) >>> 0;
+        const u2 = s / 4294967296;
+        arr[i] = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+      }
+      return arr;
+    }
+
+    // 状态
+    const state = {
+      mode: 'search', // 'search' | 'filter'
+      playing: true,
+      pos: 0,
+      noiseStd: 0.25,
+      speed: 5,
+      showSubpulses: true,
+      targetPos: 54, // 模式1的目标位置
+      symbols: [1, -1, 1, 1, -1, 1, -1, -1, 1, 1, -1, 1, -1, 1, 1, -1], // 16个 BPSK 符号
+      symStart: 18, // 第一个符号的中心采样点
+      baseNoise: seededNoise(SIG_LEN),
+      cleanSignal: new Array(SIG_LEN).fill(0),
+      noisySignal: new Array(SIG_LEN).fill(0),
+      subPulses: [],
+      output: new Array(SIG_LEN).fill(0),
+      lastFrameTime: 0,
+      accumMs: 0
+    };
+
+    function randomizeSymbols() {
+      state.symbols = state.symbols.map(() => (Math.random() > 0.5 ? 1 : -1));
+      state.baseNoise = seededNoise(SIG_LEN);
+      rebuildSignals();
+    }
+
+    function rebuildSignals() {
+      state.cleanSignal.fill(0);
+      state.subPulses = [];
+
+      if (state.mode === 'search') {
+        // 只有一个确定脉冲出现在 targetPos
+        for (let k = 0; k < TAPS; k++) {
+          const idx = state.targetPos - HALF_TAPS + k;
+          if (idx >= 0 && idx < SIG_LEN) {
+            state.cleanSignal[idx] += RRC[k];
+          }
+        }
+      } else {
+        // 一排 BPSK 符号，每隔 SPS=4 个采样点叠加一次相同的 RRC 脉冲
+        for (let sIdx = 0; sIdx < state.symbols.length; sIdx++) {
+          const sym = state.symbols[sIdx];
+          const center = state.symStart + sIdx * SPS;
+          const pulse = new Array(SIG_LEN).fill(0);
+          for (let k = 0; k < TAPS; k++) {
+            const idx = center - HALF_TAPS + k;
+            if (idx >= 0 && idx < SIG_LEN) {
+              const val = sym * RRC[k];
+              pulse[idx] = val;
+              state.cleanSignal[idx] += val;
+            }
+          }
+          state.subPulses.push({ center, sym, pulse });
+        }
+      }
+
+      for (let i = 0; i < SIG_LEN; i++) {
+        state.noisySignal[i] = state.cleanSignal[i] + state.noiseStd * state.baseNoise[i];
+      }
+
+      // 预计算全部滑动输出 y[n]
+      for (let n = 0; n < SIG_LEN; n++) {
+        let sum = 0;
+        for (let k = 0; k < TAPS; k++) {
+          const idx = n - HALF_TAPS + k;
+          if (idx >= 0 && idx < SIG_LEN) {
+            // RRC 实偶对称: h[k] = RRC[k]
+            sum += state.noisySignal[idx] * RRC[k];
+          }
+        }
+        state.output[n] = sum;
+      }
+    }
+
+    // =========================================================================
+    // 2. Canvas 高分屏适配与绘图工具
+    // =========================================================================
+    function prepCanvas(canvas) {
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      const targetW = Math.round(rect.width * dpr);
+      const targetH = Math.round(rect.height * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      return { ctx, w: rect.width, h: rect.height };
+    }
+
+    function drawGrid(ctx, padL, padR, padT, padB, w, h, yMin, yMax) {
+      const plotW = w - padL - padR;
+      const plotH = h - padT - padB;
+      const yToPx = y => padT + ((yMax - y) / (yMax - yMin)) * plotH;
+
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 1;
+      for (let i = 0; i <= 4; i++) {
+        const yVal = yMin + ((yMax - yMin) * i) / 4;
+        const py = yToPx(yVal);
+        ctx.beginPath();
+        ctx.moveTo(padL, py);
+        ctx.lineTo(padL + plotW, py);
+        ctx.stroke();
+
+        ctx.fillStyle = '#64748b';
+        ctx.font = '11px ui-monospace, monospace';
+        ctx.textAlign = 'right';
+        ctx.fillText(yVal.toFixed(1), padL - 6, py + 4);
+      }
+
+      // 0 轴加亮
+      const zeroY = yToPx(0);
+      ctx.strokeStyle = '#334155';
+      ctx.beginPath();
+      ctx.moveTo(padL, zeroY);
+      ctx.lineTo(padL + plotW, zeroY);
+      ctx.stroke();
+
+      return { plotW, plotH, yToPx };
+    }
+
+    // =========================================================================
+    // 3. 三个图层的绘制逻辑
+    // =========================================================================
+    function renderTop() {
+      const canvas = document.getElementById('canvasTop');
+      const { ctx, w, h } = prepCanvas(canvas);
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 42, padR = 16, padT = 18, padB = 22;
+      const yMax = state.mode === 'search' ? 1.2 : 1.8;
+      const yMin = -yMax;
+      const { plotW, plotH, yToPx } = drawGrid(ctx, padL, padR, padT, padB, w, h, yMin, yMax);
+      const xToPx = i => padL + (i / (SIG_LEN - 1)) * plotW;
+
+      // 高亮当前 25-tap 滑动窗口范围
+      const winStart = Math.max(0, state.pos - HALF_TAPS);
+      const winEnd = Math.min(SIG_LEN - 1, state.pos + HALF_TAPS);
+      const x1 = xToPx(winStart);
+      const x2 = xToPx(winEnd);
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.11)';
+      ctx.fillRect(x1, padT, x2 - x1, plotH);
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x1, padT, x2 - x1, plotH);
+
+      // 若在模式2且开启了独立子脉冲显示
+      if (state.mode === 'filter' && state.showSubpulses) {
+        ctx.save();
+        ctx.setLineDash([4, 3]);
+        ctx.lineWidth = 1.2;
+        for (const sp of state.subPulses) {
+          ctx.strokeStyle = sp.sym > 0 ? 'rgba(167, 139, 250, 0.35)' : 'rgba(244, 114, 182, 0.30)';
+          ctx.beginPath();
+          let started = false;
+          for (let i = Math.max(0, sp.center - HALF_TAPS); i <= Math.min(SIG_LEN - 1, sp.center + HALF_TAPS); i++) {
+            const px = xToPx(i);
+            const py = yToPx(sp.pulse[i]);
+            if (!started) { ctx.moveTo(px, py); started = true; }
+            else ctx.lineTo(px, py);
+          }
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // 接收含噪信号曲线
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let i = 0; i < SIG_LEN; i++) {
+        const px = xToPx(i);
+        const py = yToPx(state.noisySignal[i]);
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+
+      // 采样点圆点
+      ctx.fillStyle = '#7dd3fc';
+      for (let i = 0; i < SIG_LEN; i++) {
+        const px = xToPx(i);
+        const py = yToPx(state.noisySignal[i]);
+        ctx.beginPath();
+        ctx.arc(px, py, 2.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 叠加绘制滑动 RRC 模板（放大到合适可视高度以便直观比对形状）
+      const tmplScale = 1.8;
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      let started = false;
+      for (let k = 0; k < TAPS; k++) {
+        const idx = state.pos - HALF_TAPS + k;
+        if (idx >= 0 && idx < SIG_LEN) {
+          const px = xToPx(idx);
+          const py = yToPx(RRC[k] * tmplScale);
+          if (!started) { ctx.moveTo(px, py); started = true; }
+          else ctx.lineTo(px, py);
+        }
+      }
+      ctx.stroke();
+
+      // 中心对准线
+      const cx = xToPx(state.pos);
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(cx, padT);
+      ctx.lineTo(cx, padT + plotH);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = 'bold 11px ui-monospace, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(`n=${state.pos}`, cx, padT - 4);
+    }
+
+    function renderMid() {
+      const canvas = document.getElementById('canvasMid');
+      const { ctx, w, h } = prepCanvas(canvas);
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 42, padR = 14, padT = 16, padB = 22;
+      const yMax = 0.45;
+      const { plotW, yToPx } = drawGrid(ctx, padL, padR, padT, padB, w, h, -yMax, yMax);
+      const zeroY = yToPx(0);
+
+      const barSlot = plotW / TAPS;
+      const barW = Math.max(4, barSlot * 0.62);
+
+      for (let k = 0; k < TAPS; k++) {
+        const idx = state.pos - HALF_TAPS + k;
+        const prod = (idx >= 0 && idx < SIG_LEN) ? state.noisySignal[idx] * RRC[k] : 0;
+        const xCenter = padL + (k + 0.5) * barSlot;
+        const py = yToPx(Math.max(-yMax, Math.min(yMax, prod)));
+        const top = Math.min(py, zeroY);
+        const bh = Math.max(1.5, Math.abs(py - zeroY));
+
+        ctx.fillStyle = prod >= 0 ? '#10b981' : '#f43f5e';
+        ctx.fillRect(xCenter - barW / 2, top, barW, bh);
+
+        if (k % 4 === 0) {
+          ctx.fillStyle = '#64748b';
+          ctx.font = '10px ui-monospace, monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(`k=${k - HALF_TAPS}`, xCenter, h - 6);
+        }
+      }
+
+      // 更新右侧数值卡片
+      const yVal = state.output[state.pos];
+      const outEl = document.getElementById('mathOutput');
+      const hintEl = document.getElementById('mathHint');
+      outEl.textContent = (yVal >= 0 ? '+' : '') + yVal.toFixed(3);
+
+      if (Math.abs(yVal) > 0.6) {
+        outEl.style.color = yVal > 0 ? '#10b981' : '#f43f5e';
+        if (state.mode === 'search') {
+          hintEl.textContent = '★ 完全对齐！几乎所有 25 个点同号相乘，相关峰达到最大值！';
+        } else {
+          hintEl.textContent = yVal > 0
+            ? '★ 正峰判决 (+1)：当前脉冲同向对齐，相邻符号贡献在抽样点抵消。'
+            : '★ 负峰判决 (-1)：当前脉冲反向对齐，相邻符号贡献在抽样点抵消。';
+        }
+      } else {
+        outEl.style.color = '#38bdf8';
+        hintEl.textContent = '未对准中心或处于噪声区：正负乘积相互抵消，累加和接近 0。';
+      }
+    }
+
+    function renderBot() {
+      const canvas = document.getElementById('canvasBot');
+      const { ctx, w, h } = prepCanvas(canvas);
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 42, padR = 16, padT = 18, padB = 22;
+      const yMax = 1.45;
+      const { plotW, plotH, yToPx } = drawGrid(ctx, padL, padR, padT, padB, w, h, -yMax, yMax);
+      const xToPx = i => padL + (i / (SIG_LEN - 1)) * plotW;
+
+      // 先画淡色全貌预览，方便理解全局
+      ctx.strokeStyle = 'rgba(16, 185, 129, 0.2)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      for (let i = 0; i < SIG_LEN; i++) {
+        const px = xToPx(i);
+        const py = yToPx(state.output[i]);
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+
+      // 再画已扫描到当前位置 pos 的实线输出
+      ctx.strokeStyle = '#10b981';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      for (let i = 0; i <= state.pos; i++) {
+        const px = xToPx(i);
+        const py = yToPx(state.output[i]);
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+
+      if (state.mode === 'search') {
+        // 找目前为止已扫描区域内的最大值
+        let bestIdx = 0;
+        let bestVal = -Infinity;
+        for (let i = 0; i <= state.pos; i++) {
+          if (state.output[i] > bestVal) {
+            bestVal = state.output[i];
+            bestIdx = i;
+          }
+        }
+        if (bestVal > 0.55) {
+          const px = xToPx(bestIdx);
+          const py = yToPx(bestVal);
+          ctx.fillStyle = '#facc15';
+          ctx.beginPath();
+          ctx.arc(px, py, 5.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.font = 'bold 11px sans-serif';
+          ctx.textAlign = 'left';
+          ctx.fillText(`发现目标! 位置 n=${bestIdx}`, Math.min(px + 8, w - 125), py - 4);
+        }
+      } else {
+        // 模式2：在每个符号最佳抽样时刻画抽样竖线与判决圆点
+        for (let sIdx = 0; sIdx < state.symbols.length; sIdx++) {
+          const center = state.symStart + sIdx * SPS;
+          const px = xToPx(center);
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(px, padT);
+          ctx.lineTo(px, padT + plotH);
+          ctx.stroke();
+
+          if (center <= state.pos) {
+            const val = state.output[center];
+            const dec = val >= 0 ? 1 : -1;
+            const py = yToPx(val);
+            ctx.fillStyle = dec > 0 ? '#10b981' : '#f43f5e';
+            ctx.beginPath();
+            ctx.arc(px, py, 4.5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = '#0f172a';
+            ctx.lineWidth = 1.2;
+            ctx.stroke();
+          }
+        }
+        updateSymbolStrip();
+      }
+
+      // 当前位置游标点
+      const curX = xToPx(state.pos);
+      const curY = yToPx(state.output[state.pos]);
+      ctx.fillStyle = '#fbbf24';
+      ctx.beginPath();
+      ctx.arc(curX, curY, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function updateSymbolStrip() {
+      const strip = document.getElementById('symbolStrip');
+      if (state.mode !== 'filter') {
+        strip.style.display = 'none';
+        return;
+      }
+      strip.style.display = 'flex';
+      let html = '<span style="color:#94a3b8; margin-right:4px;">周期抽样判决结果：</span>';
+      let errs = 0;
+      let decoded = 0;
+      for (let sIdx = 0; sIdx < state.symbols.length; sIdx++) {
+        const center = state.symStart + sIdx * SPS;
+        const tx = state.symbols[sIdx];
+        if (center <= state.pos) {
+          decoded++;
+          const rx = state.output[center] >= 0 ? 1 : -1;
+          const isErr = rx !== tx;
+          if (isErr) errs++;
+          const cls = (rx > 0 ? 'pos' : 'neg') + (isErr ? ' err' : '');
+          html += `<span class="sym-chip ${cls}" title="发送:${tx > 0 ? '+1' : '-1'} 判决:${rx > 0 ? '+1' : '-1'}">${rx > 0 ? '+1' : '-1'}</span>`;
+        } else {
+          html += `<span class="sym-chip">?</span>`;
+        }
+      }
+      html += `<span style="margin-left:auto; color:${errs === 0 ? '#6ee7b7' : '#fda4af'}; font-weight:600;">已解调 ${decoded}/${state.symbols.length} · 误码 ${errs}</span>`;
+      strip.innerHTML = html;
+    }
+
+    function renderAll() {
+      document.getElementById('sliderPos').value = state.pos;
+      document.getElementById('valPos').textContent = state.pos;
+      renderTop();
+      renderMid();
+      renderBot();
+    }
+
+    // =========================================================================
+    // 4. UI 模式切换与动画主循环
+    // =========================================================================
+    function setMode(mode) {
+      state.mode = mode;
+      state.pos = 0;
+      document.getElementById('btnModeSearch').classList.toggle('active', mode === 'search');
+      document.getElementById('btnModeFilter').classList.toggle('active', mode === 'filter');
+
+      const banner = document.getElementById('explainBanner');
+      const btnNew = document.getElementById('btnNewData');
+      const chkWrap = document.getElementById('chkSubpulsesWrap');
+      const legendSub = document.getElementById('legendSub');
+      const botTitle = document.getElementById('botTitle');
+      const botBadge = document.getElementById('botBadge');
+      const botLegend = document.getElementById('botLegend');
+
+      if (mode === 'search') {
+        banner.innerHTML = '<div><strong>当前视角 — 互相关搜索：</strong> 未知时刻出现了一段 <strong>唯一确定的参考脉冲</strong>。模板窗口一路向右滑动做内积，只有在与目标完全对齐的那一瞬间，所有正负样点同向叠加，冲出最高相关峰。</div>';
+        btnNew.style.display = 'none';
+        chkWrap.style.display = 'none';
+        legendSub.style.display = 'none';
+        botTitle.textContent = '③ 互相关输出波形 y[n]（寻找最大峰值位置）';
+        botBadge.textContent = '只找一个目标位置';
+        botLegend.innerHTML = '<span class="legend-item"><span class="line-swatch" style="background:#10b981;"></span>输出波形 y[n]</span><span class="legend-item"><span class="dot" style="background:#facc15;"></span>检测峰值</span>';
+      } else {
+        banner.innerHTML = '<div><strong>当前视角 — RRC 匹配滤波：</strong> 发射的符号极性（±1）随机未知，但每个符号都使用 <strong>同一确定的 RRC 脉冲</strong>（且时域彼此严重交叠）。使用 <strong>完全相同的滑动内积</strong> 扫过去，每隔 4 个采样点就恰好在无码间干扰处得到干净的 ±1 判决峰！</div>';
+        btnNew.style.display = 'inline-block';
+        chkWrap.style.display = 'flex';
+        legendSub.style.display = 'flex';
+        botTitle.textContent = '③ 匹配滤波输出波形 y[n]（每 4 点抽样还原未知符号极性）';
+        botBadge.textContent = '零 ISI + 最大 SNR';
+        botLegend.innerHTML = '<span class="legend-item"><span class="line-swatch" style="background:#10b981;"></span>输出波形 y[n]</span><span class="legend-item"><span class="dot" style="background:#10b981;"></span>抽样 +1</span><span class="legend-item"><span class="dot" style="background:#f43f5e;"></span>抽样 -1</span>';
+      }
+      rebuildSignals();
+      renderAll();
+    }
+
+    function loop(ts) {
+      if (!state.lastFrameTime) state.lastFrameTime = ts;
+      const dt = ts - state.lastFrameTime;
+      state.lastFrameTime = ts;
+
+      if (state.playing) {
+        const intervalMs = 260 - state.speed * 22; // speed 1..10 -> ~238ms..40ms
+        state.accumMs += dt;
+        if (state.accumMs >= intervalMs) {
+          state.accumMs = 0;
+          state.pos = (state.pos + 1) % SIG_LEN;
+          renderAll();
+        }
+      }
+      requestAnimationFrame(loop);
+    }
+
+    // 绑定事件
+    document.getElementById('sliderPos').max = SIG_LEN - 1;
+    document.getElementById('btnModeSearch').addEventListener('click', () => setMode('search'));
+    document.getElementById('btnModeFilter').addEventListener('click', () => setMode('filter'));
+
+    document.getElementById('btnPlayPause').addEventListener('click', () => {
+      state.playing = !state.playing;
+      document.getElementById('btnPlayPause').textContent = state.playing ? '暂停' : '播放';
+    });
+
+    document.getElementById('btnStepBack').addEventListener('click', () => {
+      state.playing = false;
+      document.getElementById('btnPlayPause').textContent = '播放';
+      state.pos = (state.pos - 1 + SIG_LEN) % SIG_LEN;
+      renderAll();
+    });
+
+    document.getElementById('btnStepFwd').addEventListener('click', () => {
+      state.playing = false;
+      document.getElementById('btnPlayPause').textContent = '播放';
+      state.pos = (state.pos + 1) % SIG_LEN;
+      renderAll();
+    });
+
+    document.getElementById('btnReset').addEventListener('click', () => {
+      state.pos = 0;
+      renderAll();
+    });
+
+    document.getElementById('btnNewData').addEventListener('click', () => {
+      randomizeSymbols();
+      renderAll();
+    });
+
+    document.getElementById('sliderPos').addEventListener('input', e => {
+      state.playing = false;
+      document.getElementById('btnPlayPause').textContent = '播放';
+      state.pos = parseInt(e.target.value, 10);
+      renderAll();
+    });
+
+    document.getElementById('sliderNoise').addEventListener('input', e => {
+      state.noiseStd = parseFloat(e.target.value);
+      document.getElementById('valNoise').textContent = `σ=${state.noiseStd.toFixed(2)}`;
+      rebuildSignals();
+      renderAll();
+    });
+
+    document.getElementById('sliderSpeed').addEventListener('input', e => {
+      state.speed = parseInt(e.target.value, 10);
+    });
+
+    document.getElementById('chkSubpulses').addEventListener('change', e => {
+      state.showSubpulses = e.target.checked;
+      renderAll();
+    });
+
+    window.addEventListener('resize', renderAll);
+
+    // 启动
+    setMode('search');
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
