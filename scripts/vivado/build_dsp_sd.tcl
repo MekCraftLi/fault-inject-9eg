@@ -15,26 +15,32 @@ open_project $xpr_path
 # Step 1: Configure SD1 in axi_bus.bd (MIO 46..51, 4-bit, CD = MIO 45)
 # -----------------------------------------------------------------------------
 set bd_file [get_files axi_bus.bd]
-reset_target all $bd_file
 open_bd_design $bd_file
 
 set ps_cell [get_bd_cells -filter {VLNV =~ "*zynq_ultra_ps_e*"}]
-puts "\[BUILD\] Configuring SD1 on PS cell: $ps_cell"
-set_property -dict [list \
-    CONFIG.PSU__SD1__PERIPHERAL__ENABLE {1} \
-    CONFIG.PSU__SD1__PERIPHERAL__IO {MIO 46 .. 51} \
-    CONFIG.PSU__SD1__DATA_TRANSFER_MODE {4Bit} \
-    CONFIG.PSU__SD1__SLOT_TYPE {SD 2.0} \
-    CONFIG.PSU__SD1__GRP_CD__ENABLE {1} \
-    CONFIG.PSU__SD1__GRP_CD__IO {MIO 45} \
-] $ps_cell
-
-validate_bd_design
-save_bd_design
-generate_target all $bd_file
+set cur_sd1 [get_property CONFIG.PSU__SD1__PERIPHERAL__ENABLE $ps_cell]
+if {$cur_sd1 ne "1"} {
+    puts "\[BUILD\] Configuring SD1 on PS cell: $ps_cell"
+    set_property -dict [list \
+        CONFIG.PSU__SD1__PERIPHERAL__ENABLE {1} \
+        CONFIG.PSU__SD1__PERIPHERAL__IO {MIO 46 .. 51} \
+        CONFIG.PSU__SD1__DATA_TRANSFER_MODE {4Bit} \
+        CONFIG.PSU__SD1__SLOT_TYPE {SD 2.0} \
+        CONFIG.PSU__SD1__GRP_CD__ENABLE {1} \
+        CONFIG.PSU__SD1__GRP_CD__IO {MIO 45} \
+    ] $ps_cell
+    validate_bd_design
+    save_bd_design
+    generate_target all $bd_file
+} else {
+    puts "\[BUILD\] SD1 already enabled in axi_bus.bd"
+}
 set wrapper_path [make_wrapper -files $bd_file -top -force]
-if {[llength [get_files -quiet $wrapper_path]] == 0} {
+set wrap_obj [get_files -quiet *axi_bus_wrapper.v]
+if {[llength $wrap_obj] == 0} {
     add_files -norecurse $wrapper_path
+} else {
+    set_property is_enabled true $wrap_obj
 }
 close_bd_design [current_bd_design]
 
