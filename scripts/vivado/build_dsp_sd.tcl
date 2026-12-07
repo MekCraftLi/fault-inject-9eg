@@ -15,6 +15,7 @@ open_project $xpr_path
 # Step 1: Configure SD1 in axi_bus.bd (MIO 46..51, 4-bit, CD = MIO 45)
 # -----------------------------------------------------------------------------
 set bd_file [get_files axi_bus.bd]
+reset_target all $bd_file
 open_bd_design $bd_file
 
 set ps_cell [get_bd_cells -filter {VLNV =~ "*zynq_ultra_ps_e*"}]
