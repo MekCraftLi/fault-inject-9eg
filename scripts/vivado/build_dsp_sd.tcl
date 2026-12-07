@@ -32,6 +32,10 @@ set_property -dict [list \
 validate_bd_design
 save_bd_design
 generate_target all $bd_file
+set wrapper_path [make_wrapper -files $bd_file -top -force]
+if {[llength [get_files -quiet $wrapper_path]] == 0} {
+    add_files -norecurse $wrapper_path
+}
 close_bd_design [current_bd_design]
 
 # Ensure rrc_iq_dsp.v is in sources_1 and compile order is updated
