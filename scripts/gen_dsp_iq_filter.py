@@ -80,14 +80,14 @@ def generate_rtl(coef_q15: np.ndarray) -> str:
     for k in range(n_taps):
         tap_lines.append(f"            prod[{k:2d}] <= x_reg * H_T{k:02d};")
 
-    acc_lines = ["            acc[ 0] <= {{8{prod[ 0][31]}}, prod[ 0]};"]
+    acc_lines = ["            acc[ 0] <= {{16{prod[ 0][31]}}, prod[ 0]};"]
     for k in range(1, n_taps):
         acc_lines.append(
-            f"            acc[{k:2d}] <= acc[{k-1:2d}] + {{{{8{{prod[{k:2d}][31]}}}}, prod[{k:2d}]}};"
+            f"            acc[{k:2d}] <= acc[{k-1:2d}] + {{{{16{{prod[{k:2d}][31]}}}}, prod[{k:2d}]}};"
         )
 
     reset_prod = "\n".join(f"            prod[{k:2d}] <= 32'sd0;" for k in range(n_taps))
-    reset_acc = "\n".join(f"            acc[{k:2d}] <= 40'sd0;" for k in range(n_taps))
+    reset_acc = "\n".join(f"            acc[{k:2d}] <= 48'sd0;" for k in range(n_taps))
 
     return f"""`timescale 1ns / 1ps
 
@@ -117,8 +117,8 @@ module rrc_fir33_dsp (
     reg               vld_d1;
     reg               vld_d2;
 
-    (* use_dsp = "yes" *) reg signed [31:0] prod [0:{n_taps-1}];
-    (* use_dsp = "yes" *) reg signed [39:0] acc  [0:{n_taps-1}];
+    reg signed [31:0] prod [0:{n_taps-1}];
+    reg signed [47:0] acc  [0:{n_taps-1}];
 
     always @(posedge clk) begin
         if (reset || syncReset) begin
