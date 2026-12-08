@@ -284,7 +284,7 @@ int main() {
         }
 
         // 5.1 注错 + I/Q 双路匹配滤波运行 + 硬件比对
-        PlTxnResult injRes = sem.injectAndRun(lfa, RRC_EXEC_CYCLES, 2000);
+        PlTxnResult injRes = sem.injectAndRun(lfa, 0U, 0U, RRC_EXEC_CYCLES, 2000);
         rrc::RrcRunSummary sum;
         sum.readFromHardware(hal);
 
