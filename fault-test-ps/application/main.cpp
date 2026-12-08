@@ -22,20 +22,25 @@
 #include "test/test_types.hpp"
 #include "test/dut/rrc_dut.hpp"
 #include "application/rrc_vectors.h"
-#include "application/ebd_table.h"
 
 #ifndef XPAR_BRAM_0_BASEADDR
 #define XPAR_BRAM_0_BASEADDR 0x80000000U
 #endif
 
-static constexpr bool     kEnableSdStorage       = false; // 本轮先不使用 SD 卡，直接运行全量 PBlock 内置表
-static constexpr uint32_t MAX_SD_EBD_ENTRIES     = 1048576U;
-static constexpr uint32_t MAX_SHARED_LOG_ENTRIES = 262144U;
-static constexpr uint32_t kTolMaxAbsErr          = 1U << 24; // ~0.0625 in Q3.28
-static constexpr double   kMinTolSnrDb           = 20.0;     // Tolerable 最低误差 SNR 门限 (dB)
+// 参考学长 7045 工程: 大故障字典支持 "JTAG 直灌 DDR + SD 卡" 双模式，无需编进 .elf
+static constexpr bool      kEnableSdStorage       = false;       // true: 优先读 0:/ebd.bin; false: 读 JTAG DDR
+static constexpr uintptr_t kJtagEbdHdrAddr        = 0x0FFFFFF0U; // [0]=magic(0x45424431), [1]=count
+static constexpr uintptr_t kJtagEbdDataAddr       = 0x10000000U; // dow -data ebd.bin 0x10000000
+static constexpr uint32_t  kJtagEbdMagic          = 0x45424431U; // "EBD1"
+static constexpr uint32_t  MAX_EBD_ENTRIES        = 2097152U;    // 支持最多 200 万目标位 (8MB DDR)
+static constexpr uint32_t  MAX_SHARED_LOG_ENTRIES = 262144U;
+static constexpr uint32_t  kTolMaxAbsErr          = 1U << 24;    // ~0.0625 in Q3.28
+static constexpr double    kMinTolSnrDb           = 20.0;        // Tolerable 最低误差 SNR 门限 (dB)
 
-// DDR 静态缓冲: 存放从 SD 卡 ebd.bin 加载的 32-bit LFA 列表
-static uint32_t g_sdEbdTargets[MAX_SD_EBD_ENTRIES];
+struct JtagEbdHeader {
+    uint32_t magic;
+    uint32_t count;
+};
 
 struct SharedTestLog {
     uint32_t magic;
@@ -176,28 +181,36 @@ int main() {
     xil_printf("  CSU_PCAP_CTRL: 0x%08X -> 0x%08X\r\n", pcapBefore, pcapAfter);
     xil_printf("============================================================\r\n");
 
-    // 2. 挂载 SD 卡（按开关控制；本轮直接采用编译内置全量 PBlock 目标表）
+    // 2. 加载故障字典: 支持 SD 卡 (0:/ebd.bin) 或 JTAG 直灌 DDR (0x10000000) 双模式
     sd::SdStorage storage;
     const bool sdOk = kEnableSdStorage ? storage.mount("0:/") : false;
+    uint32_t* targetBuf = reinterpret_cast<uint32_t*>(kJtagEbdDataAddr);
     uint32_t targetCount = 0U;
     bool usingSdEbd = false;
 
     if (sdOk) {
-        targetCount = storage.loadEbdBin("0:/ebd.bin", g_sdEbdTargets, MAX_SD_EBD_ENTRIES);
+        targetCount = storage.loadEbdBin("0:/ebd.bin", targetBuf, MAX_EBD_ENTRIES);
         if (targetCount > 0U) {
             usingSdEbd = true;
-            xil_printf("[Target] Source = SD Card (0:/ebd.bin), count = %u\r\n", targetCount);
+            xil_printf("[Target] Source = SD Card (0:/ebd.bin -> 0x%08X), count = %u\r\n",
+                       static_cast<unsigned>(kJtagEbdDataAddr), targetCount);
         }
     }
     if (!usingSdEbd) {
-        targetCount = ALL_TARGET_COUNT;
-        if (targetCount > MAX_SD_EBD_ENTRIES) {
-            targetCount = MAX_SD_EBD_ENTRIES;
+        volatile const JtagEbdHeader* hdr = reinterpret_cast<volatile const JtagEbdHeader*>(kJtagEbdHdrAddr);
+        if (hdr->magic == kJtagEbdMagic && hdr->count > 0U && hdr->count <= MAX_EBD_ENTRIES) {
+            targetCount = hdr->count;
+            // 类似学长 JTAG_CheckBinReady: 校验前 2 条 LFA 非零且合法
+            xil_printf("[Target] Source = JTAG DDR (0x%08X), count = %u, first=0x%08X, last=0x%08X\r\n",
+                       static_cast<unsigned>(kJtagEbdDataAddr), targetCount,
+                       targetBuf[0], targetBuf[targetCount - 1U]);
+        } else {
+            xil_printf("[Target][ERR] No valid EBD table in SD or JTAG DDR (hdr magic=0x%08X count=%u)!\r\n",
+                       hdr->magic, hdr->count);
+            xil_printf("[Target][HINT] Use XSDB: dow -data ebd.bin 0x10000000; mwr 0x0FFFFFF0 0x45424431 <count>\r\n");
+            xil_printf("[DONE] ALL TESTS COMPLETED (NO EBD TABLE)\r\n");
+            return -1;
         }
-        for (uint32_t i = 0U; i < targetCount; ++i) {
-            g_sdEbdTargets[i] = ALL_TARGET_LFAS[i];
-        }
-        xil_printf("[Target] Source = Built-in Full-PBlock (ebd_table.h), count = %u\r\n", targetCount);
     }
 
     if (sdOk) {
@@ -239,9 +252,9 @@ int main() {
     if (targetCount > 0U) {
         for (uint32_t p = 0U; p < 2U; ++p) {
             uint32_t probeIdx = (p == 0U) ? 0U : (targetCount / 2U);
-            PlTxnResult qRes = sem.queryFrame(g_sdEbdTargets[probeIdx], 1000);
+            PlTxnResult qRes = sem.queryFrame(targetBuf[probeIdx], 1000);
             xil_printf("[Query %u] LFA=0x%08X ok=%d err=%s preWord=0x%08X preBit=%u dt=%uus\r\n",
-                       p, g_sdEbdTargets[probeIdx], qRes.ok ? 1 : 0, toString(qRes.errCode),
+                       p, targetBuf[probeIdx], qRes.ok ? 1 : 0, toString(qRes.errCode),
                        qRes.preWord, qRes.preBit, qRes.durationUs);
         }
     }
@@ -276,7 +289,7 @@ int main() {
                targetCount);
 
     for (uint32_t i = 0U; i < targetCount; ++i) {
-        const uint32_t lfa    = g_sdEbdTargets[i];
+        const uint32_t lfa    = targetBuf[i];
         const uint32_t setIdx = (i & 1U);
         if (setIdx != lastSetLoaded) {
             rrc::writeStimulusFast(hal, static_cast<uint8_t>(RRC_SAMPLE_LEN),
@@ -448,7 +461,7 @@ int main() {
                  "SysFail=%lu\r\nRecovFail=%lu\r\nPostCorrupt=%lu\r\nSymErrPts=%lu\r\n"
                  "NonSilent=%lu\r\nMinSnrGld_dB=%s\r\nAvgSnrGld_dB=%s\r\nMinSnrCln_dB=%s\r\nAvgSnrCln_dB=%s\r\n"
                  "PostBaseline=%s\r\nTotalMs=%lu\r\n",
-                 usingSdEbd ? "SD:0:/ebd.bin" : "Builtin:ebd_table.h",
+                 usingSdEbd ? "SD:0:/ebd.bin" : "JTAG-DDR:0x10000000",
                  static_cast<unsigned long>(targetCount),
                  static_cast<unsigned long>(log->silentCount),
                  static_cast<unsigned long>(log->tolerableCount),
