@@ -28,7 +28,8 @@
 #define XPAR_BRAM_0_BASEADDR 0x80000000U
 #endif
 
-static constexpr uint32_t MAX_SD_EBD_ENTRIES     = 524288U;
+static constexpr bool     kEnableSdStorage       = false; // 本轮先不使用 SD 卡，直接运行全量 PBlock 内置表
+static constexpr uint32_t MAX_SD_EBD_ENTRIES     = 1048576U;
 static constexpr uint32_t MAX_SHARED_LOG_ENTRIES = 262144U;
 static constexpr uint32_t kTolMaxAbsErr          = 1U << 24; // ~0.0625 in Q3.28
 static constexpr double   kMinTolSnrDb           = 20.0;     // Tolerable 最低误差 SNR 门限 (dB)
@@ -175,31 +176,17 @@ int main() {
     xil_printf("  CSU_PCAP_CTRL: 0x%08X -> 0x%08X\r\n", pcapBefore, pcapAfter);
     xil_printf("============================================================\r\n");
 
-    // 2. 挂载 SD 卡并优先加载 0:/ebd.bin，若不存在则回退到内置 ebd_table.h
+    // 2. 挂载 SD 卡（按开关控制；本轮直接采用编译内置全量 PBlock 目标表）
     sd::SdStorage storage;
-    const bool sdOk = storage.mount("0:/");
+    const bool sdOk = kEnableSdStorage ? storage.mount("0:/") : false;
     uint32_t targetCount = 0U;
     bool usingSdEbd = false;
 
     if (sdOk) {
-        const uint32_t rawCount = storage.loadEbdBin("0:/ebd.bin", g_sdEbdTargets, MAX_SD_EBD_ENTRIES);
-        if (rawCount > 0U) {
-            // 安全过滤: 剔除 CR2 中与静态 SLICE_X40/X43/X52 共享帧号的区域，仅保留 100% 纯 DSP48E2 配置帧
-            uint32_t filtered = 0U;
-            for (uint32_t k = 0U; k < rawCount; ++k) {
-                const uint32_t frm = g_sdEbdTargets[k] >> 12;
-                const bool hasStaticOverlap =
-                    (frm >= 16496U && frm <= 16507U) ||
-                    (frm >= 16704U && frm <= 16715U) ||
-                    (frm >= 17326U && frm <= 17337U);
-                if (!hasStaticOverlap) {
-                    g_sdEbdTargets[filtered++] = g_sdEbdTargets[k];
-                }
-            }
-            targetCount = filtered;
-            usingSdEbd = (targetCount > 0U);
-            xil_printf("[Target] Source = SD Card (0:/ebd.bin), raw=%u, pure-DSP=%u\r\n",
-                       rawCount, targetCount);
+        targetCount = storage.loadEbdBin("0:/ebd.bin", g_sdEbdTargets, MAX_SD_EBD_ENTRIES);
+        if (targetCount > 0U) {
+            usingSdEbd = true;
+            xil_printf("[Target] Source = SD Card (0:/ebd.bin), count = %u\r\n", targetCount);
         }
     }
     if (!usingSdEbd) {
@@ -208,9 +195,9 @@ int main() {
             targetCount = MAX_SD_EBD_ENTRIES;
         }
         for (uint32_t i = 0U; i < targetCount; ++i) {
-            g_sdEbdTargets[i] = ALL_TARGETS[i].far;
+            g_sdEbdTargets[i] = ALL_TARGET_LFAS[i];
         }
-        xil_printf("[Target] Source = Built-in (ebd_table.h), count = %u\r\n", targetCount);
+        xil_printf("[Target] Source = Built-in Full-PBlock (ebd_table.h), count = %u\r\n", targetCount);
     }
 
     if (sdOk) {
@@ -415,7 +402,7 @@ int main() {
         }
         log->completedCount = i + 1U;
 
-        if (((i + 1U) % 5000U) == 0U || (i + 1U) == targetCount) {
+        if (((i + 1U) % 10000U) == 0U || (i + 1U) == targetCount) {
             xil_printf("[Prog %u/%u] Sil=%u Tol=%u Intol=%u SysFail=%u RecFail=%u PostCor=%u SymErrPts=%u\r\n",
                        i + 1U, targetCount,
                        log->silentCount, log->tolerableCount, log->intolerableCount,
