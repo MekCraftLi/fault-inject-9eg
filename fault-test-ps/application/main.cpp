@@ -182,10 +182,24 @@ int main() {
     bool usingSdEbd = false;
 
     if (sdOk) {
-        targetCount = storage.loadEbdBin("0:/ebd.bin", g_sdEbdTargets, MAX_SD_EBD_ENTRIES);
-        if (targetCount > 0U) {
-            usingSdEbd = true;
-            xil_printf("[Target] Source = SD Card (0:/ebd.bin), count = %u\r\n", targetCount);
+        const uint32_t rawCount = storage.loadEbdBin("0:/ebd.bin", g_sdEbdTargets, MAX_SD_EBD_ENTRIES);
+        if (rawCount > 0U) {
+            // 安全过滤: 剔除 CR2 中与静态 SLICE_X40/X43/X52 共享帧号的区域，仅保留 100% 纯 DSP48E2 配置帧
+            uint32_t filtered = 0U;
+            for (uint32_t k = 0U; k < rawCount; ++k) {
+                const uint32_t frm = g_sdEbdTargets[k] >> 12;
+                const bool hasStaticOverlap =
+                    (frm >= 16496U && frm <= 16507U) ||
+                    (frm >= 16704U && frm <= 16715U) ||
+                    (frm >= 17326U && frm <= 17337U);
+                if (!hasStaticOverlap) {
+                    g_sdEbdTargets[filtered++] = g_sdEbdTargets[k];
+                }
+            }
+            targetCount = filtered;
+            usingSdEbd = (targetCount > 0U);
+            xil_printf("[Target] Source = SD Card (0:/ebd.bin), raw=%u, pure-DSP=%u\r\n",
+                       rawCount, targetCount);
         }
     }
     if (!usingSdEbd) {
