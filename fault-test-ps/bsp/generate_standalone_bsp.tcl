@@ -66,8 +66,12 @@ if {[file exists "$script_work_path/Xilinx.spec"]} {
 	file delete -force "$script_work_path/Xilinx.spec"
 }
 
-file copy "$temp_app_dir/lscript.ld" "$script_work_path/lscript.ld"
-file copy "$temp_app_dir/Xilinx.spec" "$script_work_path/Xilinx.spec"
+if {[file exists "$temp_app_dir/lscript.ld"]} {
+	file copy -force "$temp_app_dir/lscript.ld" "$script_work_path/lscript.ld"
+}
+if {[file exists "$temp_app_dir/Xilinx.spec"]} {
+	file copy -force "$temp_app_dir/Xilinx.spec" "$script_work_path/Xilinx.spec"
+}
 file delete -force "$temp_app_dir"
 
 # 6. 生成并编译 ZynqMP FSBL
