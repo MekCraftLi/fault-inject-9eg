@@ -309,7 +309,7 @@ int main() {
                                            kTolMaxAbsErr, snr.snrVsGoldenDb, kMinTolSnrDb);
 
         // 5.2 二次翻转恢复
-        PlTxnResult recRes = sem.recoverFault(lfa, 2000);
+        PlTxnResult recRes = sem.recoverBit(lfa, 2000);
         bool recovered = recRes.ok && !recRes.timedOut;
         if (!recovered) {
             log->recoveryFailureCount++;
