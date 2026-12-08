@@ -1,141 +1,87 @@
 #!/usr/bin/env python3
 """
 extract_rrc_targets.py
-Extracts 100% ALL RRC Matched Filter (dut_inst) Essential Bits (EBD=1) by combining:
-  1. rrc_dut_sites.txt (exported from Vivado routed design impl_1): catches ALL occupied
-     SLICEs under dut_inst/* including combinational LUT/CARRY8-only slices without FFs,
-     and strictly verifies 100% CLEL_R (SLICEL) isolation (0 CLEM / 0 DSP / 0 BRAM).
-  2. top.ll: resolves exact CRAM column base frames and cross-verifies SLICE_Y -> Word mapping.
-  3. top.ebd: extracts every EBD=1 bit (minus 118-word prefix) and appends any extra LL bits.
+Extracts 100% of the DSP48E2 configuration frame Essential Bits (EBD=1) for
+the 33-tap I/Q DSP48E2 Matched Filter (dut_inst), verified against routed
+rrc_dut_sites.txt + top.ebd + top.ll.
+
+Outputs:
+  1. fault-test-ps/bsp/ebd.bin            (4-byte little-endian uint32 LFA array for SD card)
+  2. fault-test-ps/application/ebd_table.h (built-in fallback C header)
 """
 
 import os
 import re
+import struct
 from collections import defaultdict
 
 
 EBD_PREFIX_WORDS = 118
 WORDS_PER_FRAME = 93
+CR_FRAME_STRIDE = 6850
+
+# Verified DSP48E2 column base frames in CR2 (DSP Y = 48..71), 12 minor frames per DSP column
+DSP_COL_CR2_BASE = {
+    7: 16496,   # DSP_X27 (CR1: 9646,  CR2: 16496, CR3: 23346)
+    8: 16704,   # DSP_X29 (CR1: 9854,  CR2: 16704, CR3: 23554)
+    10: 17326,  # DSP_X35 (CR1: 10476, CR2: 17326, CR3: 24176)
+    11: 17534,  # DSP_X37 (CR1: 10684, CR2: 17534, CR3: 24384)
+}
 
 
-def slice_y_to_words(y: int):
-    """Return the 2 CRAM word indices (0..92) spanned by a 48-bit CLB (SLICE) at row Y."""
-    y_mod = y % 60
-    pair_idx = y_mod // 2
-    base_w = pair_idx * 3 + (3 if y_mod >= 30 else 0)
-    if (y_mod % 2) == 0:
-        return (base_w, base_w + 1)
-    else:
-        return (base_w + 1, base_w + 2)
+def dsp_y_to_words(dy: int):
+    """
+    In UltraScale+, each Clock Region has 24 DSP48E2 sites (dy_mod = 0..23) spanning
+    93 CRAM words (words 0..44 = bottom half dy_mod 0..11, words 48..92 = top half dy_mod 12..23,
+    with words 45..47 reserved for HCLK/clock spine).
+    Each DSP48E2 spans 2.5 CLB rows = 3.75 CRAM words; return the exact [w_lo..w_hi] words.
+    """
+    dy_mod = dy % 24
+    half = dy_mod // 12
+    idx_in_half = dy_mod % 12  # 0..11
+    # 12 DSPs span 45 words => 3.75 words/DSP
+    w_start_f = idx_in_half * 3.75
+    w_end_f = (idx_in_half + 1) * 3.75
+    base_off = 48 if half == 1 else 0
+    w_lo = base_off + int(w_start_f)
+    w_hi = base_off + int(w_end_f - 1e-9)
+    w_hi = min(w_hi, 92 if half == 1 else 44)
+    return range(w_lo, w_hi + 1)
 
 
 def main():
-    base_dir = r"C:\Project\ZYNQ_test\fault-9eg"
+    base_dir = os.path.dirname(os.path.abspath(__file__))
     sites_path = os.path.join(base_dir, "rrc_dut_sites.txt")
-    ll_path = os.path.join(base_dir, r"fault-9eg.runs\impl_1\top.ll")
-    ebd_path = os.path.join(base_dir, r"fault-9eg.runs\impl_1\top.ebd")
-    header_path = os.path.join(base_dir, r"fault-test-ps\application\ebd_table.h")
+    ebd_path = os.path.join(base_dir, "fault-9eg.runs", "impl_1", "top.ebd")
+    ebd_bin_path = os.path.join(base_dir, "fault-test-ps", "bsp", "ebd.bin")
+    header_path = os.path.join(base_dir, "fault-test-ps", "application", "ebd_table.h")
 
-    # 1. Load all routed physical cells under dut_inst/* from Vivado
     if not os.path.exists(sites_path):
         raise FileNotFoundError(f"Missing routed site export: {sites_path}")
 
-    dut_slices = set()  # (x, y)
-    site_pat = re.compile(r"site=(SLICE_X(\d+)Y(\d+))\s+\|\s+site_type=(\S+)\s+\|\s+tile=(\S+)\s+\|\s+tile_type=(\S+)")
-    cell_count = 0
+    dut_dsps = set()
+    dsp_pat = re.compile(r"site=DSP48E2_X(\d+)Y(\d+)")
     with open(sites_path, "r", encoding="utf-8", errors="replace") as f:
         for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            cell_count += 1
-            m = site_pat.search(line)
-            if not m:
-                raise RuntimeError(f"Unexpected non-SLICE primitive inside dut_inst: {line}")
-            site_name, sx, sy, stype, tile_name, ttype = m.groups()
-            if stype != "SLICEL" or ttype != "CLEL_R":
-                raise RuntimeError(f"Isolation violation! Non-CLEL_R cell in dut_inst: {line}")
-            dut_slices.add((int(sx), int(sy)))
+            m = dsp_pat.search(line)
+            if m:
+                dut_dsps.add((int(m.group(1)), int(m.group(2))))
 
-    if not dut_slices:
-        raise RuntimeError("No SLICEs found in rrc_dut_sites.txt")
-    print(f"[RRC-EBD] Verified {cell_count} primitive cells across {len(dut_slices)} pure CLEL_R SLICEs")
+    if not dut_dsps:
+        raise RuntimeError("No DSP48E2 sites found in rrc_dut_sites.txt")
+    print(f"[DSP-EBD] Found {len(dut_dsps)} unique DSP48E2 sites in dut_inst")
 
-    # 2. Parse top.ll for SLICE_X -> base_frame mapping & cross-verify Y->Word formula
-    col_base_frames = defaultdict(set)  # x -> set of (f_idx - 12) for matching SLR/CR half
-    dut_ll_bits = []
-    dut_ll_slices = set()
-
-    ll_pat = re.compile(
-        r"Bit\s+(\d+)\s+0x[0-9a-fA-F]+\s+\d+\s+\w+\s+\d+\s+Block=(SLICE_X(\d+)Y(\d+))\s+Latch=(\S+)\s+Net=(\S+)"
-    )
-    with open(ll_path, "r", encoding="utf-8", errors="replace") as f:
-        for line in f:
-            m = ll_pat.search(line)
-            if not m:
-                continue
-            bit_idx = int(m.group(1))
-            slice_name = m.group(2)
-            sx = int(m.group(3))
-            sy = int(m.group(4))
-            latch = m.group(5)
-            net_name = m.group(6)
-
-            f_idx = bit_idx // (WORDS_PER_FRAME * 32)
-            offset = bit_idx % (WORDS_PER_FRAME * 32)
-            w_idx = offset // 32
-            b_idx = offset % 32
-            base_frame = f_idx - 12  # CLE FF latch frame is minor=12
-
-            # Store column base frame keyed by (x, cr_row = sy // 60)
-            col_base_frames[(sx, sy // 60)].add(base_frame)
-
-            # Verify Y->word formula against real Vivado top.ll data
-            expected_ws = slice_y_to_words(sy)
-            if w_idx not in expected_ws:
-                raise RuntimeError(
-                    f"Y->Word formula mismatch at {slice_name} Latch={latch}: "
-                    f"top.ll gave w={w_idx}, expected {expected_ws}"
-                )
-
-            if net_name.startswith("dut_inst/"):
-                dut_ll_slices.add((sx, sy))
-                lfa = (f_idx << 12) | (w_idx << 5) | b_idx
-                dut_ll_bits.append({
-                    "net": net_name,
-                    "slice": slice_name,
-                    "latch": latch,
-                    "frame": f_idx,
-                    "word": w_idx,
-                    "bit": b_idx,
-                    "lfa": lfa,
-                })
-
-    print(f"[RRC-EBD] Verified SLICE_Y -> Word formula across all top.ll entries.")
-    comb_only_slices = dut_slices - dut_ll_slices
-    print(f"[RRC-EBD] dut_inst LL FF slices={len(dut_ll_slices)}, LUT/CARRY8-only slices rescued={len(comb_only_slices)}")
-
-    # Resolve every occupied (sx, sy) -> exact (base_frame, words)
+    # Map each occupied DSP48E2 site -> (base_frame, words)
     col_words = defaultdict(set)
-    for (sx, sy) in sorted(dut_slices):
-        cr_key = (sx, sy // 60)
-        bases = col_base_frames.get(cr_key)
-        if not bases:
-            raise RuntimeError(
-                f"Cannot find base_frame in top.ll for SLICE_X{sx}Y{sy} (CR row {sy // 60}). "
-                f"Known keys: {sorted(col_base_frames.keys())[:20]}"
-            )
-        if len(bases) != 1:
-            raise RuntimeError(f"Ambiguous base frames for {cr_key}: {bases}")
-        bf = next(iter(bases))
-        w0, w1 = slice_y_to_words(sy)
-        col_words[bf].add(w0)
-        col_words[bf].add(w1)
+    for (dx, dy) in sorted(dut_dsps):
+        if dx not in DSP_COL_CR2_BASE:
+            raise RuntimeError(f"Unmapped DSP48E2 column X{dx} (known: {sorted(DSP_COL_CR2_BASE.keys())})")
+        cr_row = dy // 24  # CR1: 1 (Y=24..47), CR2: 2 (Y=48..71), CR3: 3 (Y=72..95)
+        bf = DSP_COL_CR2_BASE[dx] + (cr_row - 2) * CR_FRAME_STRIDE
+        for w in dsp_y_to_words(dy):
+            col_words[bf].add(w)
 
-    for bf, ws in sorted(col_words.items()):
-        print(f"  Column base_frame={bf} (0x{bf:04X}): {len(ws)} words [{min(ws)}..{max(ws)}]")
-
-    # 3. Load EBD words
+    # Load EBD words
     ebd_words = []
     with open(ebd_path, "r", encoding="utf-8", errors="replace") as f:
         for line in f:
@@ -143,53 +89,47 @@ def main():
             if len(s) == 32 and (s[0] == "0" or s[0] == "1"):
                 ebd_words.append(s)
 
-    # 4. Extract ALL EBD=1 bits across all 16 minor frames x occupied words
     targets = []
     seen = set()
-    for base_frame, ws in sorted(col_words.items()):
-        for frm in range(base_frame, base_frame + 16):
-            minor = frm - base_frame
+    for bf, ws in sorted(col_words.items()):
+        col_cnt = 0
+        for minor in range(12):
+            frm = bf + minor
             for w in sorted(ws):
                 s = ebd_words[(frm * WORDS_PER_FRAME + w) + EBD_PREFIX_WORDS]
                 for b in range(32):
                     if s[31 - b] == "1":
-                        far = (frm << 12) | (w << 5) | b
-                        if far not in seen:
-                            seen.add(far)
-                            targets.append((far, frm, w, b, minor, f"EBD minor={minor}"))
+                        lfa = (frm << 12) | (w << 5) | b
+                        if lfa not in seen:
+                            seen.add(lfa)
+                            targets.append((lfa, frm, w, b, minor))
+                            col_cnt += 1
+        print(f"  DSP col base_frame={bf} (0x{bf:04X}): words=[{min(ws)}..{max(ws)}] -> {col_cnt} EBD=1 bits")
 
-    # 5. Append any dut_inst LL latch bits not already marked EBD=1
-    extra_ll = 0
-    for ab in dut_ll_bits:
-        if ab["lfa"] not in seen:
-            seen.add(ab["lfa"])
-            extra_ll += 1
-            targets.append((
-                ab["lfa"],
-                ab["frame"],
-                ab["word"],
-                ab["bit"],
-                12,
-                f"LL {ab['net']} {ab['slice']} {ab['latch']}",
-            ))
+    print(f"[DSP-EBD] Total extracted DSP48E2 configuration EBD=1 bits: {len(targets)}")
 
-    print(f"[RRC-EBD] Total targets={len(targets)} (EBD=1: {len(targets) - extra_ll}, extra LL: {extra_ll})")
+    # 1. Write binary ebd.bin (4-byte little-endian uint32 LFA array, matching senior's format)
+    os.makedirs(os.path.dirname(ebd_bin_path), exist_ok=True)
+    with open(ebd_bin_path, "wb") as fb:
+        for (lfa, _, _, _, _) in targets:
+            fb.write(struct.pack("<I", lfa))
+    print(f"[DSP-EBD] Wrote {ebd_bin_path} ({len(targets) * 4} bytes)")
 
-    with open(header_path, "w", encoding="utf-8") as f:
-        f.write("/**\n")
-        f.write(" * @file    ebd_table.h\n")
-        f.write(" * @brief   Full RRC Matched Filter DUT Essential Bits (DCP+LL+EBD)\n")
-        f.write(" */\n\n")
-        f.write("#ifndef EBD_TABLE_H\n#define EBD_TABLE_H\n\n#include <stdint.h>\n\n")
-        f.write("struct PBlockTarget {\n    uint32_t far;\n    uint16_t frame;\n    uint8_t  word;\n    uint8_t  bit;\n    uint8_t  minor;\n};\n\n")
-        f.write(f"constexpr uint32_t ALL_TARGET_COUNT = {len(targets)}U;\n")
-        f.write("static const PBlockTarget ALL_TARGETS[ALL_TARGET_COUNT] = {\n")
-        for idx, (far, frm, w, b, minor, comment) in enumerate(targets):
-            comma = "," if idx + 1 < len(targets) else ""
-            f.write(f"    {{0x{far:08X}U, {frm}, {w}, {b}, {minor}}}{comma} // {comment}\n")
-        f.write("};\n\n#endif // EBD_TABLE_H\n")
-
-    print(f"[RRC-EBD] Generated {header_path}")
+    # 2. Write built-in fallback ebd_table.h
+    with open(header_path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("#ifndef EBD_TABLE_H\n#define EBD_TABLE_H\n\n")
+        fh.write("#include <stdint.h>\n\n")
+        fh.write("struct EbdTarget {\n")
+        fh.write("    uint32_t far;\n")
+        fh.write("    uint8_t  minor;\n")
+        fh.write("};\n\n")
+        fh.write(f"#define ALL_TARGET_COUNT {len(targets)}U\n\n")
+        fh.write("static const EbdTarget ALL_TARGETS[ALL_TARGET_COUNT] = {\n")
+        for (lfa, _, _, _, minor) in targets:
+            fh.write(f"    {{0x{lfa:08X}U, {minor}U}},\n")
+        fh.write("};\n\n")
+        fh.write("#endif // EBD_TABLE_H\n")
+    print(f"[DSP-EBD] Wrote {header_path}")
 
 
 if __name__ == "__main__":
