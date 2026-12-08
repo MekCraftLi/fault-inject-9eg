@@ -5,30 +5,36 @@ set_property DONT_TOUCH true [get_cells golden_inst]
 
 # =============================================================================
 # 参考 7045 Turbo 工程的三重物理隔离准则:
-#   1. 边缘角落独立 Clock Region 选址 (最右侧 X3 列，远离左侧 PS/AXI/SEM)
-#   2. 整 CR 全资源封堵 (自动涵盖 SLICE + DSP48E2 + RAMB18 + RAMB36，不留空心洞) + SNAPPING_MODE ON
-#   3. 双向隔离: pblock_static 限制静态逻辑在 X0..X2，pblock_dut/golden 独立独占 X3 列
+#   1. 最右上边缘角落选址 (CR X3Y4..X3Y5，远离左侧 PS/AXI 和 X3Y1..Y2 的 CONFIG_SITE_X0Y0)
+#   2. 显式全资源封堵 (SLICE + DSP48E2 + RAMB18 + RAMB36，不留空心洞且不干扰 CONFIG_SITE) + SNAPPING_MODE ON
+#   3. 双向隔离: pblock_static 将所有静态控制逻辑与走线限制在下半芯片 X0Y0..X2Y3，杜绝借道 X3Y4..X3Y5
 # =============================================================================
 
-# 1. 被测 33 抽头 I/Q DSP48E2 匹配滤波器 (dut_inst): 独占最右上边缘 CR X3Y2..X3Y3 (96 DSP48E2 + 2400 SLICE)
+# 1. 被测 33 抽头 I/Q DSP48E2 匹配滤波器 (dut_inst): 独占最右上角 CR X3Y4..X3Y5
 create_pblock pblock_dut
 add_cells_to_pblock [get_pblocks pblock_dut] [get_cells [list dut_inst]]
-resize_pblock [get_pblocks pblock_dut] -add {CLOCKREGION_X3Y2:CLOCKREGION_X3Y3}
+resize_pblock [get_pblocks pblock_dut] -add {SLICE_X77Y240:SLICE_X96Y359}
+resize_pblock [get_pblocks pblock_dut] -add {DSP48E2_X16Y96:DSP48E2_X17Y143}
+resize_pblock [get_pblocks pblock_dut] -add {RAMB18_X10Y96:RAMB18_X12Y143}
+resize_pblock [get_pblocks pblock_dut] -add {RAMB36_X10Y48:RAMB36_X12Y71}
 set_property IS_SOFT FALSE [get_pblocks pblock_dut]
 set_property EXCLUDE_PLACEMENT TRUE [get_pblocks pblock_dut]
 set_property CONTAIN_ROUTING TRUE [get_pblocks pblock_dut]
 set_property SNAPPING_MODE ON [get_pblocks pblock_dut]
 
-# 2. 黄金对比 33 抽头 I/Q DSP48E2 匹配滤波器 (golden_inst): 独占最右下边缘 CR X3Y0..X3Y1
+# 2. 黄金对比 33 抽头 I/Q DSP48E2 匹配滤波器 (golden_inst): 独占 CR X2Y4..X2Y5
 create_pblock pblock_golden
 add_cells_to_pblock [get_pblocks pblock_golden] [get_cells [list golden_inst]]
-resize_pblock [get_pblocks pblock_golden] -add {CLOCKREGION_X3Y0:CLOCKREGION_X3Y1}
+resize_pblock [get_pblocks pblock_golden] -add {SLICE_X56Y240:SLICE_X76Y359}
+resize_pblock [get_pblocks pblock_golden] -add {DSP48E2_X12Y96:DSP48E2_X15Y143}
+resize_pblock [get_pblocks pblock_golden] -add {RAMB18_X7Y96:RAMB18_X9Y143}
+resize_pblock [get_pblocks pblock_golden] -add {RAMB36_X7Y48:RAMB36_X9Y71}
 set_property IS_SOFT FALSE [get_pblocks pblock_golden]
 set_property EXCLUDE_PLACEMENT TRUE [get_pblocks pblock_golden]
 set_property CONTAIN_ROUTING TRUE [get_pblocks pblock_golden]
 set_property SNAPPING_MODE ON [get_pblocks pblock_golden]
 
-# 3. 静态控制逻辑限定在左/中侧 X0..X2，禁止静态走线借道穿过 X3 列 (防 AXI/SEM 卡死)
+# 3. 静态控制逻辑限定在下半芯片 X0Y0..X2Y3，禁止静态走线借道穿过上方 X3Y4..X3Y5
 create_pblock pblock_static
 add_cells_to_pblock [get_pblocks pblock_static] [get_cells -quiet [list \
     bram_ctrl_inst \
@@ -40,7 +46,7 @@ add_cells_to_pblock [get_pblocks pblock_static] [get_cells -quiet [list \
     fim_dut_inst \
     fim_golden_inst \
 ]]
-resize_pblock [get_pblocks pblock_static] -add {CLOCKREGION_X0Y0:CLOCKREGION_X2Y6}
+resize_pblock [get_pblocks pblock_static] -add {CLOCKREGION_X0Y0:CLOCKREGION_X2Y3}
 set_property IS_SOFT FALSE [get_pblocks pblock_static]
 set_property CONTAIN_ROUTING TRUE [get_pblocks pblock_static]
 
