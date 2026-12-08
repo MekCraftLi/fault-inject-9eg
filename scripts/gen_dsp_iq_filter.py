@@ -80,10 +80,10 @@ def generate_rtl(coef_q15: np.ndarray) -> str:
     for k in range(n_taps):
         tap_lines.append(f"            prod[{k:2d}] <= x_reg * H_T{k:02d};")
 
-    acc_lines = ["            acc[ 0] <= {{16{prod[ 0][31]}}, prod[ 0]};"]
+    acc_lines = ["            acc[ 0] <= prod[ 0];"]
     for k in range(1, n_taps):
         acc_lines.append(
-            f"            acc[{k:2d}] <= acc[{k-1:2d}] + {{{{16{{prod[{k:2d}][31]}}}}, prod[{k:2d}]}};"
+            f"            acc[{k:2d}] <= acc[{k-1:2d}] + prod[{k:2d}];"
         )
 
     reset_prod = "\n".join(f"            prod[{k:2d}] <= 32'sd0;" for k in range(n_taps))
